@@ -21,6 +21,7 @@ class Mesure:
     position: tuple        # (lat, lon)
     cap: float             # cap de la tête en degrés, ou None si inconnu
     instant: float         # secondes
+    vitesse: float = None  # vitesse de marche en m/s, si la source la donne
 
 
 def gpsd(hote="127.0.0.1", port=2947):
@@ -180,6 +181,111 @@ def termux():
     celui de la marche.
     """
     return _flux_termux.mesures()
+
+
+# ---------------------------------------------------------------- NMEA (gpsdRelay)
+
+def _degres(valeur, hemisphere):
+    """« 0622.19430 », « N » → 6.3699… (format NMEA : degrés puis minutes)."""
+    point = valeur.index(".")
+    d = float(valeur[:point - 2]) + float(valeur[point - 2:]) / 60
+    return -d if hemisphere in ("S", "W") else d
+
+
+def lit_rmc(ligne):
+    """Phrase NMEA « RMC » → (heure, lat, lon, vitesse m/s, cap) ; None sinon.
+
+    RMC est la phrase de base de tous les GPS : position, vitesse et sens de
+    marche. Exemple : $GPRMC,101530.00,A,0622.19430,N,00221.43836,E,1.2,87.5,141126,,,A*5C
+    """
+    ligne = ligne.strip()
+    if not ligne.startswith("$"):
+        return None
+    champs = ligne[1:].split("*")[0].split(",")
+    if len(champs) < 9 or not champs[0].endswith("RMC") or champs[2] != "A":
+        return None  # « A » = position valide
+    try:
+        lat = _degres(champs[3], champs[4])
+        lon = _degres(champs[5], champs[6])
+        vitesse = float(champs[7]) * 0.514444 if champs[7] else None  # nœuds → m/s
+        cap = float(champs[8]) if champs[8] else None
+    except ValueError:
+        return None
+    return champs[1], lat, lon, vitesse, cap
+
+
+class RecepteurNmea:
+    """Reçoit en continu les positions envoyées en UDP par l'application
+    Android gpsdRelay (une par seconde, ou plus) et garde la plus récente.
+
+    Sur le téléphone, gpsdRelay envoie à 127.0.0.1 ; sur le casque, le
+    téléphone en poche enverra à l'adresse de la carte par Wi-Fi : le même
+    code sert dans les deux cas. Écouter en UDP ne coûte presque rien : le
+    récepteur reste actif pendant tout le programme.
+    """
+
+    def __init__(self, port=29998):
+        self.port = port
+        self._condition = threading.Condition()
+        self._derniere = None
+        self._numero = 0
+        self._heure = None
+        self._prise = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._prise.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._prise.bind(("0.0.0.0", port))
+        threading.Thread(target=self._lit, daemon=True).start()
+
+    def _lit(self):
+        while True:
+            try:
+                donnees, _ = self._prise.recvfrom(65535)
+            except OSError:
+                return
+            for ligne in donnees.decode("ascii", "replace").splitlines():
+                rmc = lit_rmc(ligne)
+                if rmc is None:
+                    continue
+                heure, lat, lon, vitesse, cap = rmc
+                with self._condition:
+                    if heure and heure == self._heure:
+                        continue  # même position déjà reçue (phrase en double)
+                    self._heure = heure
+                    cap = cap if (vitesse or 0) > 0.4 else None
+                    self._derniere = Mesure((lat, lon), cap, time.monotonic(), vitesse)
+                    self._numero += 1
+                    self._condition.notify_all()
+
+    def derniere(self):
+        """(numéro, Mesure) de la dernière position reçue ; (0, None) au début."""
+        with self._condition:
+            return self._numero, self._derniere
+
+    def attend(self, numero_vu=0, delai=None):
+        """Attend une position plus récente que `numero_vu` ; (numéro, Mesure) ou None."""
+        with self._condition:
+            ok = self._condition.wait_for(lambda: self._numero > numero_vu, delai)
+            return (self._numero, self._derniere) if ok else None
+
+
+_recepteurs_nmea = {}
+
+
+def recepteur_nmea(port=29998):
+    if port not in _recepteurs_nmea:
+        _recepteurs_nmea[port] = RecepteurNmea(port)
+    return _recepteurs_nmea[port]
+
+
+def nmea(port=29998, fraicheur=3.0):
+    """Chaque nouvelle position NMEA ; une position reçue depuis moins de
+    `fraicheur` secondes est donnée tout de suite."""
+    r = recepteur_nmea(port)
+    vu, m = r.derniere()
+    if m is not None and time.monotonic() - m.instant < fraicheur:
+        vu -= 1
+    while True:
+        vu, m = r.attend(vu)
+        yield m
 
 
 class Simulateur:

@@ -15,7 +15,8 @@ from collections import Counter
 from commandes import SEUIL_SANS_CONFIRMATION, candidats_destination, interprete
 from guidage import Guide, metres
 from osm import plan_depuis_osm
-from position import Simulateur, gpsd, termux
+from position import Simulateur, gpsd, nmea, recepteur_nmea, termux
+from suivi import Suiveur
 from voix import Ecoute, Parole, Transcripteur, WhisperCpp, ecoute_android, enregistre_termux
 
 ICI = os.path.dirname(os.path.abspath(__file__))
@@ -81,6 +82,8 @@ class Application:
         """Pendant le guidage avec le vrai GPS : parler sans arrêter de lire
         les positions. En simulation, les phrases sont dites une à une comme
         avant (la marche simulée attend la voix, aucune consigne n'est sautée)."""
+        phrases = getattr(self, "a_dire_avant", []) + list(phrases)
+        self.a_dire_avant = []
         if not phrases:
             return
         if self.args.position == "simulation":
@@ -96,7 +99,7 @@ class Application:
               + (f", {len(self.plan.ignores)} ignorées car trop loin d'une rue)" if self.plan.ignores else ")"))
         if self.args.position != "simulation":
             print("  (Recherche de la position GPS…)")
-            source = gpsd() if self.args.position == "gpsd" else termux()
+            source = self.source_gps()
             premiere = next(source)
             source.close()  # pas de GPS en arrière-plan pendant le dialogue
             self.position = premiere.position
@@ -202,11 +205,13 @@ class Application:
                 self.dit("Au revoir.")
                 return
             if lieu:
-                self.annonce(f"Vous avez choisi {self.lieux[lieu]['nom']}. Je calcule l'itinéraire.")
+                # Dite avec la première phrase du guidage, pour qu'aucune ne remplace l'autre.
+                self.a_dire_avant = [f"Vous avez choisi {self.lieux[lieu]['nom']}. Je calcule l'itinéraire."]
                 try:
                     self.guide(lieu)
                 except KeyboardInterrupt:
                     self.dit("Guidage arrêté.")
+                self.a_dire_avant = []  # pas dite si le guidage n'a pas démarré (déjà sur place)
                 self.parole.attend()  # « Destination atteinte » est toujours dite en entier
                 bouton.vide()
                 self.annonce("Appui long pour choisir une nouvelle destination.")
@@ -246,7 +251,14 @@ class Application:
                 i = 0
 
     # ---------- guidage ----------
+    def source_gps(self):
+        if self.args.position == "nmea":
+            return nmea(self.args.port_nmea)
+        return gpsd() if self.args.position == "gpsd" else termux()
+
     def guide(self, lieu):
+        if self.args.position == "nmea":
+            return self.guide_temps_reel(lieu)
         itineraire = self.plan.itineraire(self.position, lieu)
         if itineraire is None:
             self.dit(f"Je ne trouve pas de chemin vers {self.lieux[lieu]['nom']}.")
@@ -288,6 +300,55 @@ class Application:
             if hasattr(source, "close"):
                 source.close()  # arrête le GPS en arrière-plan dès la fin du guidage
 
+    # ---------- guidage en temps réel (positions NMEA chaque seconde) ----------
+    CADENCE = 0.25  # secondes entre deux mises à jour du guidage
+
+    def guide_temps_reel(self, lieu):
+        """Comme les applications de navigation : position collée au trajet,
+        prévue entre deux mesures GPS, guidage mis à jour 4 fois par seconde,
+        consignes annoncées assez tôt pour être entendues avant le virage."""
+        import time
+        recepteur = recepteur_nmea(self.args.port_nmea)
+        vu, m = recepteur.derniere()
+        if m is None or time.monotonic() - m.instant > 3:
+            print("  (Recherche de la position GPS…)")
+            vu, m = recepteur.attend(vu)
+        self.position, self.cap = m.position, m.cap
+        itineraire = self.plan.itineraire(self.position, lieu)
+        if itineraire is None:
+            self.dit(f"Je ne trouve pas de chemin vers {self.lieux[lieu]['nom']}.")
+            return
+        if itineraire.longueur() < 8:
+            self.dit(f"Vous êtes déjà à : {self.lieux[lieu]['nom']}.")
+            return
+        guide, suiveur = Guide(itineraire), Suiveur(itineraire.points)
+        suiveur.mesure(m)
+        self.dit_en_fond([guide.depart(self.position, self.cap)])
+        try:
+            while True:
+                n, m = recepteur.derniere()
+                cap = None
+                if n != vu:                     # nouvelle position GPS
+                    vu = n
+                    suiveur.mesure(m)
+                    cap = m.cap                 # le sens de marche n'est utilisé qu'une fois par mesure
+                maintenant = time.monotonic()
+                position, avance = suiveur.estime(maintenant)
+                self.position, self.cap = position, m.cap
+                etat = guide.mise_a_jour(position, cap, maintenant, avance=avance)
+                phrases = list(etat.messages)
+                if etat.recalcul and not etat.arrive:
+                    itineraire = self.plan.itineraire(m.position, lieu)
+                    guide, suiveur = Guide(itineraire), Suiveur(itineraire.points)
+                    suiveur.mesure(m)
+                    phrases.append(guide.depart(m.position, m.cap))
+                self.dit_en_fond(phrases)
+                if etat.arrive:
+                    return
+                time.sleep(self.CADENCE)
+        except KeyboardInterrupt:
+            self.dit("Guidage arrêté.")
+
 
 def arguments(liste=None):
     p = argparse.ArgumentParser(description="SmartGuide : voix, destination, itinéraire et guidage.")
@@ -307,8 +368,12 @@ def arguments(liste=None):
     p.add_argument("--modele", default="tiny", help="taille de Whisper : tiny, base, small")
     p.add_argument("--whisper-cpp", default="~/whisper.cpp",
                    help="--entree termux : dossier de whisper.cpp")
-    p.add_argument("--position", choices=["simulation", "gpsd", "termux"], default="simulation",
-                   help="termux = GPS du téléphone Android")
+    p.add_argument("--position", choices=["simulation", "gpsd", "termux", "nmea"], default="simulation",
+                   help="nmea = GPS du téléphone chaque seconde, envoyé par l'application gpsdRelay "
+                        "(guidage en temps réel) ; termux = GPS du téléphone par Termux:API "
+                        "(une position toutes les 5 s)")
+    p.add_argument("--port-nmea", type=int, default=29998,
+                   help="--position nmea : port UDP où gpsdRelay envoie les positions")
     p.add_argument("--depart", help="simulation : lieu de départ, par son nom (défaut : maison)")
     p.add_argument("--acceleration", type=float, default=3.0,
                    help="simulation : vitesse de la marche simulée (0 = sans attente)")

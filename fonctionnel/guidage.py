@@ -101,8 +101,13 @@ class Guide:
             texte += " Avancez, je vous indiquerai la direction."
         return texte
 
-    def mise_a_jour(self, position, cap_tete, instant):
-        """Appelée à chaque nouvelle position. Renvoie un Etat."""
+    def mise_a_jour(self, position, cap_tete, instant, avance=0.0):
+        """Appelée à chaque nouvelle position. Renvoie un Etat.
+
+        `avance` : distance (m) que la personne parcourt pendant qu'on lui dit
+        la consigne et qu'elle réagit. Les virages, l'arrivée et les préavis
+        sont annoncés d'autant plus tôt, pour qu'elle ne dépasse jamais un
+        virage avant de l'avoir entendu."""
         etat = Etat()
         if self.arrive:
             etat.arrive = True
@@ -112,7 +117,7 @@ class Guide:
         # 1. Points atteints (ou dépassés quand le GPS saute un point).
         virage_annonce = False
         while self.i <= fin:
-            proche = geo.distance(position, self.points[self.i]) < self.seuil_arrivee
+            proche = geo.distance(position, self.points[self.i]) < self.seuil_arrivee + avance
             depasse = (self.i < fin
                        and geo.ecart_segment(position, self.points[self.i], self.points[self.i + 1]) < 5
                        and geo.distance(position, self.points[self.i + 1])
@@ -139,7 +144,7 @@ class Guide:
         k = self._prochain_virage()
         if k is not None and k not in self.preavis_faits:
             reste = self._reste_jusqua(position, k)
-            if reste <= self.preavis + self.seuil_arrivee:
+            if reste <= self.preavis + self.seuil_arrivee + avance:
                 self.preavis_faits.add(k)
                 etat.messages.append(f"Dans {metres(reste)}, {phrase_virage(self.virages[k])}.")
 
