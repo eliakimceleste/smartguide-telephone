@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>SmartGuide</title>
+<style>
+  :root { --fond: #000; --texte: #fff; --accent: #ffd400; --doux: #9a9a9a; --alerte: #ff6b5b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--fond); color: var(--texte);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { padding: 12px 16px; font-size: 15px; color: var(--doux); line-height: 1.4;
+    border-bottom: 1px solid #222; }
+  header b { color: var(--texte); font-weight: 600; }
+  #etat-gps.mauvais { color: var(--alerte); }
+  main { flex: 1; display: flex; flex-direction: column; padding: 16px; gap: 12px; min-height: 0; }
+  h1 { font-size: 28px; margin: 8px 0 4px; color: var(--accent); }
+  p { margin: 0; font-size: 17px; line-height: 1.5; }
+  .gros { width: 100%; padding: 22px 16px; font-size: 21px; font-weight: 700; border-radius: 14px;
+    border: 3px solid var(--accent); background: var(--accent); color: #000; }
+  .gros.second { background: transparent; color: var(--accent); }
+  .gros:disabled { opacity: .45; }
+  #zone { flex: 1; border-radius: 20px; border: 4px solid var(--accent); display: flex;
+    flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    padding: 20px; user-select: none; -webkit-user-select: none; touch-action: none; min-height: 0; }
+  #zone.appuye { background: #1d1a00; }
+  #zone.long { background: var(--accent); color: #000; }
+  #phrase { font-size: 26px; font-weight: 700; line-height: 1.35; }
+  #aide { margin-top: 18px; font-size: 16px; color: var(--doux); }
+  #zone.long #aide { color: #000; }
+  .cache { display: none !important; }
+  #journal { font-size: 13px; color: var(--doux); max-height: 22vh; overflow: auto; white-space: pre-wrap; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <span id="etat-gps">GPS : —</span> · <span id="etat-carte">carte : —</span><br>
+  <span id="etat-guidage">—</span>
+</header>
+
+<main id="ecran-depart">
+  <h1>SmartGuide</h1>
+  <p id="chargement">Chargement du programme… (la première fois, il faut Internet ; ensuite il reste en mémoire)</p>
+  <button class="gros" id="carte-enregistree" disabled>Utiliser ma carte enregistrée</button>
+  <button class="gros second" id="carte-fichier" disabled>Choisir le fichier carte_zone.json</button>
+  <button class="gros second" id="carte-telecharger" disabled>Télécharger la carte autour de moi (1 km)</button>
+  <input type="file" id="fichier" accept=".json,application/json">
+  <p style="color:var(--doux);font-size:15px">Avec « Télécharger », l'endroit où vous êtes devient la destination « Maison ».
+    La carte reste sur ce téléphone, elle n'est envoyée nulle part.</p>
+</main>
+
+<main id="ecran-guidage" class="cache">
+  <div id="zone" role="button" aria-label="Bouton SmartGuide : appui court ou appui long">
+    <div id="phrase">Prêt</div>
+    <div id="aide">Toucher : appui court · Rester appuyé : appui long</div>
+  </div>
+  <div id="journal"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.8/full/pyodide.js"></script>
+<script>
+"use strict";
+const FICHIERS = ["geo.py", "guidage.py", "suivi.py", "itineraire.py", "osm.py", "position.py",
+                  "navigateur.py", "categories_osm.json"];
+const BASE_PY = window.SMARTGUIDE_BASE_PY || "../";
+const DUREE_LONG = 600;           // ms : au-delà, c'est un appui long
+const $ = id => document.getElementById(id);
+const maintenant = () => performance.now() / 1000;
+
+let py = null, session = null, derniereMesure = null, modeGarder = true;
+
+function journal(texte) {
+  const j = $("journal");
+  const h = new Date().toLocaleTimeString("fr-FR");
+  j.textContent = `${h}  ${texte}\n` + j.textContent.slice(0, 4000);
+}
+
+// ---------------------------------------------------------------- voix
+// Une phrase est dite à la fois. Pendant le guidage, de nouvelles consignes
+// remplacent celles qui attendaient encore (elles sont plus récentes) ; la
+// phrase en cours n'est jamais coupée.
+const voix = { attente: [], enCours: false, francaise: null };
+function choisitVoix() {
+  const v = speechSynthesis.getVoices();
+  voix.francaise = v.find(x => x.lang === "fr-FR" && x.localService) || v.find(x => x.lang === "fr-FR")
+                 || v.find(x => x.lang && x.lang.startsWith("fr")) || null;
+}
+speechSynthesis.onvoiceschanged = choisitVoix;
+function dire(phrases, garder) {
+  if (!phrases || !phrases.length) return;
+  voix.attente = garder ? voix.attente.concat(phrases) : phrases.slice();
+  for (const p of phrases) journal("« " + p + " »");
+  $("phrase").textContent = phrases[phrases.length - 1];
+  suivante();
+}
+function suivante() {
+  if (voix.enCours || !voix.attente.length) return;
+  const texte = voix.attente.shift();
+  const u = new SpeechSynthesisUtterance(texte);
+  u.lang = "fr-FR"; if (voix.francaise) u.voice = voix.francaise;
+  u.rate = 1.05;
+  voix.enCours = true;
+  const fin = () => { voix.enCours = false; suivante(); };
+  u.onend = fin; u.onerror = fin;
+  speechSynthesis.speak(u);
+}
+
+// ---------------------------------------------------------------- appels Python
+function appelle(fn, ...args) {
+  if (!session) return;
+  const r = session[fn](...args);
+  const phrases = r.toJs(); r.destroy();
+  if (phrases.length) dire(phrases, session.doit_garder());
+  const etat = session.etat;
+  $("etat-guidage").innerHTML = etat === "guidage" ? "<b>Guidage en cours</b> · appui court : répéter · appui long : arrêter"
+                               : etat === "menu" ? "<b>Menu des destinations</b>" : "Accueil";
+}
+
+// ---------------------------------------------------------------- GPS
+function suitGps() {
+  if (!("geolocation" in navigator)) { $("etat-gps").textContent = "GPS : indisponible"; return; }
+  navigator.geolocation.watchPosition(p => {
+    const c = p.coords;
+    derniereMesure = c;
+    const e = $("etat-gps");
+    e.textContent = `GPS : ± ${Math.round(c.accuracy)} m` + (c.speed != null ? ` · ${c.speed.toFixed(1)} m/s` : "");
+    e.classList.toggle("mauvais", c.accuracy > 25);
+    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant());
+  }, err => {
+    $("etat-gps").textContent = "GPS : " + (err.code === 1 ? "refusé (autorisez la localisation)" : "en attente…");
+    $("etat-gps").classList.add("mauvais");
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+}
+
+// ---------------------------------------------------------------- bouton
+let debut = null, minuteurLong = null, longFait = false;
+function appuie() {
+  debut = performance.now(); longFait = false;
+  $("zone").classList.add("appuye");
+  minuteurLong = setTimeout(() => {       // l'appui long agit dès 0,6 s, sans attendre le relâchement
+    longFait = true;
+    $("zone").classList.add("long");
+    if (navigator.vibrate) navigator.vibrate(60);
+    appelle("appui", "long", maintenant());
+  }, DUREE_LONG);
+}
+function relache() {
+  if (debut === null) return;
+  clearTimeout(minuteurLong);
+  $("zone").classList.remove("appuye", "long");
+  if (!longFait) { if (navigator.vibrate) navigator.vibrate(20); appelle("appui", "court", maintenant()); }
+  debut = null;
+}
+function brancheBouton() {
+  const z = $("zone");
+  z.addEventListener("pointerdown", e => { e.preventDefault(); appuie(); });
+  z.addEventListener("pointerup", relache);
+  z.addEventListener("pointercancel", relache);
+  z.addEventListener("contextmenu", e => e.preventDefault());
+  // Clavier (tests sur PC) : Entrée = court, L = long.
+  document.addEventListener("keydown", e => {
+    if (e.repeat) return;
+    if (e.key === "Enter") appelle("appui", "court", maintenant());
+    if (e.key === "l" || e.key === "L") appelle("appui", "long", maintenant());
+  });
+  // Bouton des écouteurs Bluetooth (essai) : « suivant » = court, lecture/pause = long.
+  if ("mediaSession" in navigator) {
+    const ms = navigator.mediaSession;
+    try {
+      ms.setActionHandler("nexttrack", () => appelle("appui", "court", maintenant()));
+      ms.setActionHandler("play", () => appelle("appui", "long", maintenant()));
+      ms.setActionHandler("pause", () => appelle("appui", "long", maintenant()));
+    } catch (e) { /* non pris en charge */ }
+  }
+}
+// Un son silencieux en boucle garde la page « en lecture » pour recevoir le bouton des écouteurs.
+function sonSilencieux() {
+  try {
+    const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
+    const g = ctx.createGain(); g.gain.value = 0; const o = ctx.createOscillator();
+    o.connect(g); g.connect(dest); o.start();
+    const a = new Audio(); a.srcObject = dest.stream; a.play().catch(() => {});
+    if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: "SmartGuide" });
+  } catch (e) { /* facultatif */ }
+}
+
+// ---------------------------------------------------------------- écran allumé
+let verrou = null;
+async function gardeEcran() {
+  try { if ("wakeLock" in navigator) verrou = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") gardeEcran(); });
+
+// ---------------------------------------------------------------- carte (enregistrée sur le téléphone)
+function base() {
+  return new Promise((ok, ko) => {
+    const r = indexedDB.open("smartguide", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("cartes");
+    r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+  });
+}
+async function lit(cle) {
+  const b = await base();
+  return new Promise(ok => { const r = b.transaction("cartes").objectStore("cartes").get(cle);
+    r.onsuccess = () => ok(r.result); r.onerror = () => ok(undefined); });
+}
+async function ecrit(cle, valeur) {
+  const b = await base();
+  return new Promise(ok => { const t = b.transaction("cartes", "readwrite");
+    t.objectStore("cartes").put(valeur, cle); t.oncomplete = ok; t.onerror = ok; });
+}
+
+// ---------------------------------------------------------------- démarrage
+async function chargePython() {
+  py = await loadPyodide();
+  py.FS.mkdirTree("/sg");
+  await Promise.all(FICHIERS.map(async f => {
+    const r = await fetch(BASE_PY + f, { cache: "no-cache" });
+    if (!r.ok) throw new Error(f + " introuvable");
+    py.FS.writeFile("/sg/" + f, await r.text());
+  }));
+  py.runPython("import sys; sys.path.insert(0, '/sg')");
+  py.runPython("import navigateur");
+}
+
+async function lance(texte, centre) {
+  $("chargement").textContent = "Préparation de la carte…";
+  const Session = py.globals.get("navigateur").Session;
+  session = Session(texte, centre ? py.toPy(centre) : null);
+  $("etat-carte").textContent = "carte : " + session.resume();
+  $("ecran-depart").classList.add("cache");
+  $("ecran-guidage").classList.remove("cache");
+  brancheBouton(); sonSilencieux(); gardeEcran(); choisitVoix();
+  setInterval(() => appelle("tic", maintenant()), 250);
+  dire(["Bonjour, je suis SmartGuide. Appui long pour choisir une destination."], true);
+  if (derniereMesure) {
+    const c = derniereMesure;
+    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant());
+  }
+}
+
+function preparerVoix() {   // Android : la voix doit être lancée par un geste de l'utilisateur
+  const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u);
+}
+
+$("carte-enregistree").onclick = async () => {
+  preparerVoix(); const c = await lit("carte"); await lance(c.texte, c.centre);
+};
+$("carte-fichier").onclick = () => { preparerVoix(); $("fichier").click(); };
+$("fichier").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const texte = await f.text();
+  await ecrit("carte", { texte, centre: null });
+  await lance(texte, null);
+};
+$("carte-telecharger").onclick = async () => {
+  preparerVoix();
+  if (!derniereMesure) { $("chargement").textContent = "Attente de la position GPS… réessayez dans quelques secondes."; return; }
+  const centre = [derniereMesure.latitude, derniereMesure.longitude];
+  $("chargement").textContent = "Téléchargement de la carte (une minute environ)…";
+  try {
+    const requete = py.globals.get("navigateur").requete_carte(centre[0], centre[1], 1000);
+    const r = await fetch("https://overpass-api.de/api/interpreter", { method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(requete) });
+    if (!r.ok) throw new Error("serveur OpenStreetMap : " + r.status);
+    const texte = await r.text();
+    await ecrit("carte", { texte, centre });
+    await lance(texte, centre);
+  } catch (e) { $("chargement").textContent = "Échec du téléchargement : " + e.message; }
+};
+
+(async () => {
+  suitGps();
+  try {
+    await chargePython();
+    const c = await lit("carte");
+    $("chargement").textContent = c ? "Prêt. Choisissez la carte :" : "Prêt. Il faut d'abord une carte :";
+    $("carte-enregistree").disabled = !c;
+    $("carte-fichier").disabled = false; $("carte-telecharger").disabled = false;
+  } catch (e) {
+    $("chargement").textContent = "Erreur de chargement : " + e.message;
+  }
+})();
+</script>
+</body>
+</html>
