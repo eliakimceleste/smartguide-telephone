@@ -139,9 +139,9 @@ function suitGps() {
     note("gps", [c.latitude.toFixed(6), c.longitude.toFixed(6), Math.round(c.accuracy),
                  c.speed == null ? "" : c.speed.toFixed(2), c.heading == null ? "" : Math.round(c.heading)].join(" "));
     const e = $("etat-gps");
-    e.textContent = `GPS : ± ${Math.round(c.accuracy)} m` + (c.speed != null ? ` · ${c.speed.toFixed(1)} m/s` : "");
+    e.textContent = `GPS : ± ${Math.round(c.accuracy)} m` + (c.speed != null ? ` · ${c.speed.toFixed(1)} m/s` : " · vitesse non fournie");
     e.classList.toggle("mauvais", c.accuracy > 25);
-    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant());
+    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant(), c.accuracy);
   }, err => {
     $("etat-gps").textContent = "GPS : " + (err.code === 1 ? "refusé (autorisez la localisation)" : "en attente…");
     $("etat-gps").classList.add("mauvais");
@@ -253,7 +253,7 @@ async function lance(texte, centre) {
   dire(["Bonjour, je suis SmartGuide. Appui long pour choisir une destination."], true);
   if (derniereMesure) {
     const c = derniereMesure;
-    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant());
+    appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant(), c.accuracy);
   }
 }
 

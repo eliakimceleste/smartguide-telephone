@@ -55,11 +55,13 @@ class Session:
     def resume(self):
         return f"{len(self.lieux)} destinations, {len(self.plan.ignores)} ignorées (trop loin d'une rue)"
 
-    def position(self, lat, lon, cap, vitesse, instant):
+    def position(self, lat, lon, cap, vitesse, instant, precision=None):
         vitesse = None if vitesse is None or vitesse != vitesse else float(vitesse)  # NaN → None
         if cap is not None and (cap != cap or (vitesse or 0) <= 0.4):
             cap = None
-        self.mesure = Mesure((lat, lon), cap, instant, vitesse)
+        self.mesure = Mesure((lat, lon), cap, instant, vitesse, precision)
+        # Pour les distances du menu : moyenne des dernières positions (moins de tremblements).
+        self.recentes = [p for p in getattr(self, "recentes", []) if instant - p[2] <= 6] + [(lat, lon, instant)]
         if self.etat == "guidage" and self.suiveur is not None:
             self.suiveur.mesure(self.mesure)
             self._cap_neuf = cap
@@ -123,7 +125,7 @@ class Session:
         self.i = 0
         autres = [i for i in self.lieux if i != "maison"]
         if self.mesure is not None:
-            autres.sort(key=lambda i: geo.distance(self.mesure.position, self.plan.point(i)))
+            autres.sort(key=lambda i: geo.distance(self._ici(), self.plan.point(i)))
         else:
             autres.sort(key=lambda i: self.lieux[i]["nom"])
         self.liste = (["maison"] if "maison" in self.lieux else []) + autres + [None]
@@ -136,8 +138,12 @@ class Session:
         nom = self.lieux[lieu]["nom"]
         if self.mesure is None:
             return avant + [f"{nom}."]
-        d = geo.distance(self.mesure.position, self.plan.point(lieu))
+        d = geo.distance(self._ici(), self.plan.point(lieu))
         return avant + [f"{nom}, {metres(d)}."]
+
+    def _ici(self):
+        r = getattr(self, "recentes", None) or [(*self.mesure.position, 0)]
+        return (sum(p[0] for p in r) / len(r), sum(p[1] for p in r) / len(r))
 
     # ---------------------------------------------------------------- guidage
     def _demarre(self, lieu, instant):

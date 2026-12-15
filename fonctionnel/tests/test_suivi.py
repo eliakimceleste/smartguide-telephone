@@ -59,3 +59,61 @@ def test_avance_annonce_le_virage_plus_tot():
             if any("maintenant" in m and "gauche" in m for m in e.messages):
                 return au_virage - x
     assert annonce_a(4.0) >= annonce_a(0.0) + 3.5
+
+
+def _bruit(graine):
+    """Tremblement réaliste du GPS : une dérive lente plus un bruit rapide (m)."""
+    import random
+    h = random.Random(graine)
+    bx = by = 0.0
+    while True:
+        bx = 0.9 * bx + h.gauss(0, 1.2); by = 0.9 * by + h.gauss(0, 1.2)
+        yield bx + h.gauss(0, 2), by + h.gauss(0, 2)
+
+
+def test_immobile_sans_vitesse_reste_fixe():
+    # Téléphone qui ne donne pas la vitesse (navigateur) : 2 minutes sans bouger.
+    for graine in range(1, 9):
+        s = Suiveur(_trajet().points)
+        depart = s.point(30)
+        b = _bruit(graine)
+        for t in range(120):
+            dx, dy = next(b)
+            p = geo.deplace(geo.deplace(depart, 90, dx), 0, dy)
+            s.mesure(Mesure(p, None, float(t), None, 8.0))
+        assert abs(s.s - 30) < 4 and s.v == 0.0, (graine, s.s)
+
+
+def test_rappels_identiques_a_l_arret():
+    from navigateur import Session
+    import os
+    texte = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "exemple", "carte_exemple.json"), encoding="utf-8").read()
+    se = Session(texte)
+    maison = se.plan.point("maison")
+    se.position(*maison, None, None, 0.0, 8.0)
+    se.appui("long", 0.5)
+    while se.liste[se.i] is None or "glise" not in se.lieux[se.liste[se.i]]["nom"]:
+        se.appui("court", 1.0)
+    se.appui("long", 1.5)
+    b, dits, t = _bruit(3), [], 2.0
+    while t < 120:
+        if abs(t - round(t)) < 1e-9:
+            dx, dy = next(b)
+            se.position(*geo.deplace(geo.deplace(maison, 90, dx), 0, dy), None, None, t, 8.0)
+        dits += se.tic(t)
+        t += 0.25
+    rappels = [d for d in dits if d.startswith("Continuez")]
+    assert len(rappels) >= 3 and len(set(rappels)) == 1, rappels
+    assert not any("recalcule" in d for d in dits)
+
+
+def test_depart_sans_vitesse_est_suivi():
+    s = Suiveur(_trajet().points)
+    b = _bruit(5)
+    for t in range(0, 60):
+        vrai = max(0.0, (t - 10) * 1.3)           # 10 s d'arrêt puis marche
+        dx, dy = next(b)
+        s.mesure(Mesure(geo.deplace(geo.deplace(s.point(vrai), 90, dx), 0, dy), None, float(t), None, 8.0))
+        if t >= 25:
+            assert abs(s.s - vrai) < 12, (t, s.s, vrai)
