@@ -57,6 +57,7 @@
     <div id="phrase">Prêt</div>
     <div id="aide">Toucher : appui court · Rester appuyé : appui long</div>
   </div>
+  <button class="gros second" id="partage" style="padding:12px;font-size:17px">Envoyer le journal du test</button>
   <div id="journal"></div>
 </main>
 
@@ -72,6 +73,16 @@ const maintenant = () => performance.now() / 1000;
 
 let py = null, session = null, derniereMesure = null, modeGarder = true;
 
+const essai = [];   // journal du test : positions GPS et phrases, avec l'heure
+function note(type, valeur) { essai.push([new Date().toISOString().slice(11, 23), type, valeur]); }
+async function partageJournal() {
+  const texte = essai.map(l => l.join("\t")).join("\n");
+  const fichier = new File([texte], "journal_smartguide.txt", { type: "text/plain" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [fichier] })) return await navigator.share({ files: [fichier] });
+    await navigator.clipboard.writeText(texte); alert("Journal copié");
+  } catch (e) {}
+}
 function journal(texte) {
   const j = $("journal");
   const h = new Date().toLocaleTimeString("fr-FR");
@@ -92,7 +103,7 @@ speechSynthesis.onvoiceschanged = choisitVoix;
 function dire(phrases, garder) {
   if (!phrases || !phrases.length) return;
   voix.attente = garder ? voix.attente.concat(phrases) : phrases.slice();
-  for (const p of phrases) journal("« " + p + " »");
+  for (const p of phrases) { journal("« " + p + " »"); note("phrase", p); }
   $("phrase").textContent = phrases[phrases.length - 1];
   suivante();
 }
@@ -125,6 +136,8 @@ function suitGps() {
   navigator.geolocation.watchPosition(p => {
     const c = p.coords;
     derniereMesure = c;
+    note("gps", [c.latitude.toFixed(6), c.longitude.toFixed(6), Math.round(c.accuracy),
+                 c.speed == null ? "" : c.speed.toFixed(2), c.heading == null ? "" : Math.round(c.heading)].join(" "));
     const e = $("etat-gps");
     e.textContent = `GPS : ± ${Math.round(c.accuracy)} m` + (c.speed != null ? ` · ${c.speed.toFixed(1)} m/s` : "");
     e.classList.toggle("mauvais", c.accuracy > 25);
@@ -144,6 +157,7 @@ function appuie() {
     longFait = true;
     $("zone").classList.add("long");
     if (navigator.vibrate) navigator.vibrate(60);
+    note("appui", "long");
     appelle("appui", "long", maintenant());
   }, DUREE_LONG);
 }
@@ -151,7 +165,7 @@ function relache() {
   if (debut === null) return;
   clearTimeout(minuteurLong);
   $("zone").classList.remove("appuye", "long");
-  if (!longFait) { if (navigator.vibrate) navigator.vibrate(20); appelle("appui", "court", maintenant()); }
+  if (!longFait) { if (navigator.vibrate) navigator.vibrate(20); note("appui", "court"); appelle("appui", "court", maintenant()); }
   debut = null;
 }
 function brancheBouton() {
@@ -234,6 +248,7 @@ async function lance(texte, centre) {
   $("ecran-depart").classList.add("cache");
   $("ecran-guidage").classList.remove("cache");
   brancheBouton(); sonSilencieux(); gardeEcran(); choisitVoix();
+  $("partage").onclick = partageJournal;
   setInterval(() => appelle("tic", maintenant()), 250);
   dire(["Bonjour, je suis SmartGuide. Appui long pour choisir une destination."], true);
   if (derniereMesure) {
@@ -256,6 +271,34 @@ $("fichier").onchange = async e => {
   await ecrit("carte", { texte, centre: null });
   await lance(texte, null);
 };
+// Le serveur public OpenStreetMap est souvent surchargé (erreurs 502, 504, 429) :
+// on essaie plusieurs copies du même service, deux tours de suite.
+const SERVEURS_OSM = ["https://overpass-api.de/api/interpreter",
+                      "https://overpass.kumi.systems/api/interpreter",
+                      "https://overpass.private.coffee/api/interpreter"];
+async function telechargeCarte(requete) {
+  let derniere = "";
+  for (let tour = 1; tour <= 2; tour++) {
+    for (const url of SERVEURS_OSM) {
+      const nom = new URL(url).hostname;
+      $("chargement").textContent = `Téléchargement de la carte (${nom}, essai ${tour})…`;
+      try {
+        const r = await fetch(url, { method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: "data=" + encodeURIComponent(requete) });
+        if (r.ok) {
+          const texte = await r.text();
+          if (texte.includes('"elements"')) return texte;
+          derniere = nom + " : réponse vide";
+        } else derniere = nom + " : erreur " + r.status;
+      } catch (e) { derniere = nom + " : " + e.message; }
+      journal("carte : " + derniere);
+    }
+    await new Promise(ok => setTimeout(ok, 5000));
+  }
+  throw new Error("aucun serveur n'a répondu (" + derniere + "). Réessayez dans quelques minutes.");
+}
+
 $("carte-telecharger").onclick = async () => {
   preparerVoix();
   if (!derniereMesure) { $("chargement").textContent = "Attente de la position GPS… réessayez dans quelques secondes."; return; }
@@ -263,10 +306,7 @@ $("carte-telecharger").onclick = async () => {
   $("chargement").textContent = "Téléchargement de la carte (une minute environ)…";
   try {
     const requete = py.globals.get("navigateur").requete_carte(centre[0], centre[1], 1000);
-    const r = await fetch("https://overpass-api.de/api/interpreter", { method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(requete) });
-    if (!r.ok) throw new Error("serveur OpenStreetMap : " + r.status);
-    const texte = await r.text();
+    const texte = await telechargeCarte(requete);
     await ecrit("carte", { texte, centre });
     await lance(texte, centre);
   } catch (e) { $("chargement").textContent = "Échec du téléchargement : " + e.message; }
