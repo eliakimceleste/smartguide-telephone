@@ -66,12 +66,16 @@ class Guide:
         self.dernier_message = None     # instant du dernier message (secondes)
         self.dernier_texte = ""
         # Angle de virage à chaque point intermédiaire ; on n'annonce que les vrais virages.
+        # Une courbe légère de la rue (moins de 60°) n'est annoncée que si elle
+        # tombe à un carrefour, où il faut vraiment choisir son chemin.
         self.virages = {}
+        carrefours = getattr(itineraire, "carrefours", None)
         for k in range(1, len(self.points) - 1):
             avant = geo.cap(self.points[k - 1], self.points[k])
             apres = geo.cap(self.points[k], self.points[k + 1])
             angle = geo.angle_relatif(apres, avant)
-            if abs(angle) >= seuil_virage:
+            a_un_carrefour = carrefours is None or carrefours[k]
+            if abs(angle) >= 60 or (abs(angle) >= seuil_virage and a_un_carrefour):
                 self.virages[k] = angle
 
     def _reste_jusqua(self, position, k):
@@ -159,6 +163,10 @@ class Guide:
             # Une direction n'est dite que si elle se répète (`confirmations` fois).
             angle = geo.angle_relatif(geo.cap(position, self.points[self.i]), cap_tete)
             mot = mot_direction(angle)
+            if mot.startswith("légèrement"):
+                # Sans boussole, le cap vient de la marche et varie de quelques
+                # dizaines de degrés : seul un vrai écart est corrigé.
+                mot = "tout droit"
             self.vu = self.vu + 1 if mot == self.candidat else 1
             self.candidat = mot
             if self.vu >= self.confirmations and mot != self.derniere_direction:
