@@ -55,3 +55,19 @@ def test_recalcul_apres_erreur():
     dits = _marche("maison", "Église Saint-Michel", ecarts={n: 90.0 for n in range(20, 40)})
     assert "Vous avez quitté le trajet, je recalcule." in dits
     assert dits[-1] == "Destination atteinte : Église Saint-Michel."
+
+
+def test_courbe_legere_hors_carrefour_non_annoncee():
+    from guidage import Guide
+    from itineraire import Itineraire
+    import geo as g
+    a = (6.37, 2.35)
+    b = g.deplace(a, 0, 50)
+    c = g.deplace(b, 40, 50)        # la rue s'incline de 40° sans carrefour
+    d = g.deplace(c, 130, 50)       # vrai virage à droite (90°) à un carrefour
+    e = g.deplace(d, 130, 40)
+    it = Itineraire([a, b, c, d, e], ["", "", "", "", ""], "Test")
+    it.carrefours = [False, False, True, False, False]
+    assert set(Guide(it).virages) == {2}
+    it.carrefours = [False, True, True, False, False]
+    assert set(Guide(it).virages) == {1, 2}

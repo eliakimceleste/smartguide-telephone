@@ -77,15 +77,17 @@ class Plan:
             return None
         points = [self.point(i) for i in etapes]
         noms = [self.nom(i) for i in etapes]
-        if ecart > seuil_depart:
+        # Carrefour = point où se croisent au moins trois chemins.
+        carrefours = [len(self.voisins[i]) >= 3 for i in etapes]
+        if ecart > seuil_depart or len(points) == 1:
             points.insert(0, position)
             noms.insert(0, "votre position")
-        elif len(points) == 1:
-            points.insert(0, position)
-            noms.insert(0, "votre position")
+            carrefours.insert(0, False)
         else:
             points[0] = position
-        return Itineraire(points, noms, self.nom(arrivee))
+        it = Itineraire(points, noms, self.nom(arrivee))
+        it.carrefours = carrefours
+        return it
 
 
 class Itineraire:
