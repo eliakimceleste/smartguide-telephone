@@ -22,6 +22,7 @@ class Mesure:
     cap: float             # cap de la tête en degrés, ou None si inconnu
     instant: float         # secondes
     vitesse: float = None  # vitesse de marche en m/s, si la source la donne
+    precision: float = None  # rayon d'erreur annoncé par le GPS, en m
 
 
 def gpsd(hote="127.0.0.1", port=2947):

@@ -75,25 +75,50 @@ class Suiveur:
 
     # ---------------------------------------------------------------- suivi
     def mesure(self, m):
-        """Prend en compte une nouvelle position GPS (Mesure)."""
+        """Prend en compte une nouvelle position GPS (Mesure).
+
+        À l'arrêt, la position est figée : les tremblements du GPS sont
+        ignorés. On repart quand le GPS donne une vitesse de marche ou, s'il
+        n'en donne pas, quand les positions s'éloignent nettement et
+        durablement du point d'arrêt (plus que l'erreur annoncée du GPS)."""
         s_mesure, self.ecart = self.projette(m.position)
         self.brute = m.position
         vitesse_gps = None if m.vitesse is None else max(0.0, min(3.0, m.vitesse))
+        self.histo = [(t, x) for t, x in getattr(self, "histo", []) if m.instant - t <= 8] + [(m.instant, s_mesure)]
         if self.s is None:
-            self.s, self.t, self.v = s_mesure, m.instant, vitesse_gps or 0.0
+            self.s, self.t = s_mesure, m.instant
+            self.arret = not (vitesse_gps is not None and vitesse_gps >= self.immobile)
+            self.v = 0.0 if self.arret else vitesse_gps
             return
         dt = max(0.05, m.instant - self.t)
-        prevu = self.s + self.v * min(dt, self.prevision_max)
-        a_l_arret = vitesse_gps is not None and vitesse_gps < self.immobile
-        if a_l_arret and abs(s_mesure - self.s) < self.saut_immobile:
-            nouveau, v = self.s, 0.0  # à l'arrêt : le GPS tremble, on ne bouge pas
+        seuil = max(self.saut_immobile, 0.8 * (m.precision or 0.0))
+        recentes = sorted(x for t, x in self.histo if m.instant - t <= 3.5)
+        mediane = recentes[len(recentes) // 2]
+        if vitesse_gps is not None:
+            en_marche = vitesse_gps >= self.immobile or abs(s_mesure - self.s) >= 2 * seuil
+        elif self.arret:
+            # Sans vitesse : repartir si les dernières positions (médiane, pour
+            # ignorer un saut isolé) sont nettement loin du point d'arrêt.
+            en_marche = len(recentes) >= 3 and abs(mediane - self.s) >= seuil
         else:
+            # En marche sans vitesse : arrêt si l'on n'a presque pas avancé en 6 s.
+            fen = [x for t, x in self.histo if m.instant - t <= 6]
+            ancien = sorted(fen[:3])[len(fen[:3]) // 2]
+            en_marche = not (len(fen) >= 5 and abs(mediane - ancien) < 3.0)
+        if not en_marche:
+            self.arret, self.v, self.t = True, 0.0, m.instant
+            return  # position figée
+        if self.arret:  # on repart : se recaler sur les mesures récentes
+            self.arret = False
+            nouveau = mediane
+            v_cible = vitesse_gps if vitesse_gps is not None else 1.2
+        else:
+            prevu = self.s + self.v * min(dt, self.prevision_max)
             nouveau = prevu + self.correction * (s_mesure - prevu)
-            v_observee = max(0.0, (nouveau - self.s) / dt)
-            v_cible = vitesse_gps if vitesse_gps is not None else v_observee
-            v = 0.5 * self.v + 0.5 * min(3.0, v_cible)
+            v_cible = vitesse_gps if vitesse_gps is not None else max(0.0, (nouveau - self.s) / dt)
+        self.v = 0.5 * self.v + 0.5 * min(3.0, v_cible)
         self.s = max(0.0, min(self.longueur, nouveau))
-        self.v, self.t = v, m.instant
+        self.t = m.instant
 
     def hors_trajet(self):
         return self.ecart > self.ecart_max
