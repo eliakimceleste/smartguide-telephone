@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>SmartGuide vision</title>
+<style>
+  :root { --fond: #000; --texte: #fff; --accent: #ffd400; --doux: #9a9a9a; --alerte: #ff5a4a; --ok: #3ccf6e; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--fond); color: var(--texte);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { font-size: 22px; margin: 4px 0 0; color: var(--accent); }
+  p { margin: 0; font-size: 15px; line-height: 1.5; color: var(--doux); }
+  .gros { width: 100%; padding: 18px 16px; font-size: 19px; font-weight: 700; border-radius: 14px;
+    border: 3px solid var(--accent); background: var(--accent); color: #000; }
+  .gros:disabled { opacity: .45; }
+  .ligne { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 15px; }
+  select { font-size: 16px; padding: 8px; border-radius: 8px; background: #111; color: var(--texte); border: 1px solid #444; }
+  #vue { position: relative; width: 100%; border-radius: 12px; overflow: hidden; background: #111; aspect-ratio: 4 / 3; }
+  #vue canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #couloir { position: absolute; left: 30%; width: 40%; top: 66%; height: 34%; border: 2px dashed #fff; pointer-events: none; }
+  #etat { font-size: 26px; font-weight: 800; text-align: center; padding: 12px; border-radius: 12px; background: #1a1a1a; }
+  #etat.danger { background: var(--alerte); color: #000; }
+  #etat.ok { background: var(--ok); color: #000; }
+  #mesures { font-variant-numeric: tabular-nums; font-size: 16px; color: var(--texte); }
+  .legende { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; color: var(--doux); }
+  .legende span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+    margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .bandeau { background: #2a2200; color: var(--accent); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>SmartGuide · vision</h1>
+  <div class="bandeau" id="bandeau">Modèle d'essai : entraîné quelques minutes sur des rues anglaises (CamVid). Il sert à mesurer la
+    vitesse du téléphone ; les zones coloriées seront fiables avec le modèle entraîné.</div>
+  <p id="chargement">Chargement du modèle (environ 57 Mo la première fois)…</p>
+  <div class="ligne">
+    <label>Taille d'image
+      <select id="taille">
+        <option value="240x320">320 × 240 (prévu)</option>
+        <option value="180x240">240 × 180</option>
+        <option value="120x160">160 × 120 (rapide)</option>
+      </select></label>
+    <label>Calcul <select id="moteur"></select></label>
+  </div>
+  <button class="gros" id="demarrer" disabled>Démarrer la caméra</button>
+  <div id="vue"><canvas id="image"></canvas><canvas id="masque"></canvas><div id="couloir"></div></div>
+  <div id="etat">—</div>
+  <div id="mesures">—</div>
+  <div class="legende" id="legende"></div>
+  <p>Le cadre en pointillés est le couloir de marche, droit devant. Tenez le téléphone à hauteur de poitrine,
+    caméra vers l'avant, légèrement incliné vers le sol.</p>
+  <button class="gros" id="voix" style="background:transparent;color:var(--accent)">Voix : désactivée</button>
+  <video id="video" playsinline muted></video>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script>
+"use strict";
+const MODELE = window.SMARTGUIDE_MODELE || "modele.onnx";
+const NOMS = ["autre", "chaussée", "zone piétonne", "personne", "véhicule", "obstacle fixe"];
+const COULEURS = [[70, 70, 70], [220, 40, 40], [40, 200, 80], [255, 210, 0], [40, 120, 255], [190, 90, 255]];
+const MOYENNE = [0.485, 0.456, 0.406], ECART = [0.229, 0.224, 0.225];
+const $ = id => document.getElementById(id);
+
+$("legende").innerHTML = NOMS.map((n, i) => `<span style="--c:rgb(${COULEURS[i]})">${n}</span>`).join("");
+
+const moteurs = ["webgpu" in navigator ? "webgpu" : null, "wasm"].filter(Boolean);
+$("moteur").innerHTML = moteurs.map(m => `<option value="${m}">${m === "webgpu" ? "carte graphique (WebGPU)" : "processeur (WASM)"}</option>`).join("");
+ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+
+let session = null, enMarche = false, voixActive = false, derniereAnnonce = 0, dernierTexte = "";
+const temps = [];
+
+async function chargeModele() {
+  const moteur = $("moteur").value;
+  $("chargement").textContent = "Chargement du modèle (" + moteur + ")…";
+  try {
+    session = await ort.InferenceSession.create(MODELE, { executionProviders: [moteur], graphOptimizationLevel: "all" });
+    $("chargement").textContent = "Modèle prêt (" + moteur + ").";
+    $("demarrer").disabled = false;
+  } catch (e) {
+    $("chargement").textContent = "Erreur de chargement (" + moteur + ") : " + e.message;
+    if (moteur === "webgpu") { $("moteur").value = "wasm"; return chargeModele(); }
+  }
+}
+$("moteur").onchange = () => { enMarche = false; chargeModele(); };
+
+function taille() { const [h, w] = $("taille").value.split("x").map(Number); return { h, w }; }
+
+async function boucle() {
+  const video = $("video"), { h, w } = taille();
+  const ci = $("image"), cm = $("masque");
+  ci.width = cm.width = w; ci.height = cm.height = h;
+  const ctx = ci.getContext("2d", { willReadFrequently: true }), ctxm = cm.getContext("2d");
+  const entree = new Float32Array(3 * h * w), calque = ctxm.createImageData(w, h);
+  while (enMarche) {
+    ctx.drawImage(video, 0, 0, w, h);
+    const px = ctx.getImageData(0, 0, w, h).data;
+    for (let i = 0, n = h * w; i < n; i++) {
+      entree[i] = (px[4 * i] / 255 - MOYENNE[0]) / ECART[0];
+      entree[n + i] = (px[4 * i + 1] / 255 - MOYENNE[1]) / ECART[1];
+      entree[2 * n + i] = (px[4 * i + 2] / 255 - MOYENNE[2]) / ECART[2];
+    }
+    const t0 = performance.now();
+    const sortie = await session.run({ image: new ort.Tensor("float32", entree, [1, 3, h, w]) });
+    const ms = performance.now() - t0;
+    const s = sortie.scores.data, n = h * w;
+    const classes = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      let meilleur = 0, v = s[i];
+      for (let c = 1; c < 6; c++) { const x = s[c * n + i]; if (x > v) { v = x; meilleur = c; } }
+      classes[i] = meilleur;
+      const col = COULEURS[meilleur];
+      calque.data[4 * i] = col[0]; calque.data[4 * i + 1] = col[1]; calque.data[4 * i + 2] = col[2];
+      calque.data[4 * i + 3] = meilleur === 0 ? 0 : 110;
+    }
+    ctxm.putImageData(calque, 0, 0);
+    analyse(classes, h, w);
+    temps.push(ms); if (temps.length > 30) temps.shift();
+    const tri = [...temps].sort((a, b) => a - b), med = tri[tri.length >> 1];
+    $("mesures").textContent = `${w} × ${h} · calcul ${Math.round(med)} ms · ${(1000 / med).toFixed(1)} images/s`;
+    await new Promise(r => requestAnimationFrame(r));
+  }
+}
+
+// Règle du couloir : le bas de l'image, au centre, c'est là où l'on va mettre les pieds.
+function analyse(classes, h, w) {
+  const compte = new Array(6).fill(0);
+  const y0 = Math.floor(h * 0.66), x0 = Math.floor(w * 0.3), x1 = Math.floor(w * 0.7);
+  for (let y = y0; y < h; y++) for (let x = x0; x < x1; x++) compte[classes[y * w + x]]++;
+  const total = (h - y0) * (x1 - x0);
+  const part = c => compte[c] / total;
+  const obstacles = [3, 4, 5].filter(c => part(c) > 0.15).sort((a, b) => part(b) - part(a));
+  let texte, classe;
+  if (obstacles.length) { texte = NOMS[obstacles[0]][0].toUpperCase() + NOMS[obstacles[0]].slice(1) + " devant"; classe = "danger"; }
+  else if (part(1) > 0.5) { texte = "Sur la chaussée"; classe = "danger"; }
+  else if (part(2) > 0.5) { texte = "Zone piétonne"; classe = "ok"; }
+  else { texte = "Incertain"; classe = ""; }
+  $("etat").textContent = texte; $("etat").className = classe;
+  const now = performance.now();
+  if (voixActive && classe === "danger" && (texte !== dernierTexte || now - derniereAnnonce > 4000)) {
+    const u = new SpeechSynthesisUtterance(texte); u.lang = "fr-FR"; speechSynthesis.speak(u);
+    derniereAnnonce = now; dernierTexte = texte;
+  }
+}
+
+$("demarrer").onclick = async () => {
+  if (enMarche) { enMarche = false; $("demarrer").textContent = "Démarrer la caméra"; return; }
+  try {
+    const flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 640, height: 480 }, audio: false });
+    const v = $("video"); v.srcObject = flux; await v.play();
+    try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch (e) {}
+    enMarche = true; $("demarrer").textContent = "Arrêter"; temps.length = 0; boucle();
+  } catch (e) { $("chargement").textContent = "Caméra refusée ou absente : " + e.message; }
+};
+$("taille").onchange = () => { if (enMarche) { enMarche = false; setTimeout(() => $("demarrer").click(), 200); } };
+$("voix").onclick = () => {
+  voixActive = !voixActive;
+  $("voix").textContent = "Voix : " + (voixActive ? "activée" : "désactivée");
+  if (voixActive) { const u = new SpeechSynthesisUtterance("Voix activée"); u.lang = "fr-FR"; speechSynthesis.speak(u); }
+};
+chargeModele();
+</script>
+</body>
+</html>
