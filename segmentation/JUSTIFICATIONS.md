@@ -119,3 +119,14 @@ de performance justifie l'ajout des données locales.
 - Brostow G. et al., *Semantic object classes in video: A high-definition ground truth database*, Pattern Recognition Letters, 2009 (CamVid).
 - Varma G. et al., *IDD: A Dataset for Exploring Problems of Autonomous Navigation in Unconstrained Environments*, WACV 2019.
 - Segments.ai, *sidewalk-semantic*, Hugging Face, CC BY-NC 4.0.
+
+## 9. Premiers résultats (modèle v1, 18/12/2026)
+
+| Jeu de test | mIoU | Précision pixels | Chaussée | Zone piétonne | Personne |
+| --- | --- | --- | --- | --- | --- |
+| sidewalk-semantic (même terrain, 100 images) | 0,749 | 0,909 | 0,788 | 0,875 | 0,507 |
+| CamVid (jamais vu, vue de voiture, 233 images) | 0,614 | 0,873 | 0,806 | 0,432 | 0,164 |
+
+Lecture : le modèle sépare bien la chaussée du reste, mais un changement de
+terrain fait chuter la zone piétonne et les personnes. C'est l'argument
+chiffré pour ajouter des photos de Cotonou. Détail : `resultats/v1_resnet18/`.
