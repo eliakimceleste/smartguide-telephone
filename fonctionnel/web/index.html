@@ -33,7 +33,28 @@
   .cache { display: none !important; }
   #journal { font-size: 13px; color: var(--doux); max-height: 22vh; overflow: auto; white-space: pre-wrap; }
   input[type=file] { display: none; }
+  #bande-vision { display: flex; gap: 10px; align-items: stretch; }
+  #apercu { position: relative; width: 132px; flex: none; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden; background: #111; }
+  #apercu canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #apercu .couloir { position: absolute; left: 30%; width: 40%; top: 66%; height: 34%; border: 1px dashed #fff; }
+  #infos-vision { flex: 1; display: flex; flex-direction: column; gap: 6px; justify-content: center; min-width: 0; }
+  #etat-vision { font-size: 20px; font-weight: 800; padding: 6px 10px; border-radius: 10px; background: #1a1a1a; }
+  #etat-vision.danger { background: var(--alerte); color: #000; }
+  #etat-vision.ok { background: #3ccf6e; color: #000; }
+  #vitesse-vision { font-size: 13px; color: var(--doux); }
+  select { font-size: 15px; padding: 6px; border-radius: 8px; background: #111; color: var(--texte); border: 1px solid #444; }
 </style>
+<script>
+// Plusieurs cœurs pour la vision : il faut l'isolation d'origine, apportée par sw.js
+// (une seule recharge de la page, la première fois).
+if (!window.crossOriginIsolated && "serviceWorker" in navigator && !sessionStorage.getItem("sg-isole")) {
+  sessionStorage.setItem("sg-isole", "1");
+  navigator.serviceWorker.register("sw.js").then(r => {
+    if (r.active && !navigator.serviceWorker.controller) location.reload();
+    navigator.serviceWorker.addEventListener("controllerchange", () => location.reload());
+  }).catch(() => {});
+}
+</script>
 </head>
 <body>
 <header>
@@ -53,6 +74,19 @@
 </main>
 
 <main id="ecran-guidage" class="cache">
+  <div id="bande-vision">
+    <div id="apercu"><canvas id="vision-image"></canvas><canvas id="vision-masque"></canvas><div class="couloir"></div></div>
+    <div id="infos-vision">
+      <div id="etat-vision">Vision : —</div>
+      <div id="vitesse-vision">—</div>
+      <label style="font-size:14px;color:var(--doux)">Vision
+        <select id="choix-vision">
+          <option value="240x320">320 × 240</option>
+          <option value="120x160">160 × 120 (rapide)</option>
+          <option value="non">désactivée</option>
+        </select></label>
+    </div>
+  </div>
   <div id="zone" role="button" aria-label="Bouton SmartGuide : appui court ou appui long">
     <div id="phrase">Prêt</div>
     <div id="aide">Toucher : appui court · Rester appuyé : appui long</div>
@@ -62,6 +96,8 @@
 </main>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v0.27.8/full/pyodide.js"></script>
+<script src="../../vision/ort/ort.wasm.min.js"></script>
+<script src="vision.js"></script>
 <script>
 "use strict";
 const FICHIERS = ["geo.py", "guidage.py", "suivi.py", "itineraire.py", "osm.py", "position.py",
@@ -90,10 +126,12 @@ function journal(texte) {
 }
 
 // ---------------------------------------------------------------- voix
-// Une phrase est dite à la fois. Pendant le guidage, de nouvelles consignes
-// remplacent celles qui attendaient encore (elles sont plus récentes) ; la
-// phrase en cours n'est jamais coupée.
-const voix = { attente: [], enCours: false, francaise: null };
+// Une phrase est dite à la fois, par priorité (cahier des charges) :
+//   ALERTE (obstacle, chaussée) > GUIDE (consignes, menu).
+// Une alerte coupe la consigne en cours, qui est redite juste après. Pendant le
+// guidage, de nouvelles consignes remplacent celles qui attendaient encore.
+const ALERTE = 2, GUIDE = 1;
+const voix = { attente: [], enCours: false, courante: null, francaise: null };
 function choisitVoix() {
   const v = speechSynthesis.getVoices();
   voix.francaise = v.find(x => x.lang === "fr-FR" && x.localService) || v.find(x => x.lang === "fr-FR")
@@ -102,19 +140,33 @@ function choisitVoix() {
 speechSynthesis.onvoiceschanged = choisitVoix;
 function dire(phrases, garder) {
   if (!phrases || !phrases.length) return;
-  voix.attente = garder ? voix.attente.concat(phrases) : phrases.slice();
+  const nouvelles = phrases.map(texte => ({ texte, prio: GUIDE }));
+  const alertes = voix.attente.filter(p => p.prio === ALERTE);
+  voix.attente = garder ? voix.attente.concat(nouvelles) : alertes.concat(nouvelles);
   for (const p of phrases) { journal("« " + p + " »"); note("phrase", p); }
   $("phrase").textContent = phrases[phrases.length - 1];
   suivante();
 }
+function alerte(texte) {
+  journal("⚠ « " + texte + " »"); note("alerte", texte);
+  if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
+  voix.attente = [{ texte, prio: ALERTE }].concat(voix.attente.filter(p => p.prio !== ALERTE));
+  if (voix.enCours && voix.courante && voix.courante.prio < ALERTE) {
+    voix.attente.splice(1, 0, voix.courante);   // la consigne coupée sera redite après l'alerte
+    voix.courante.coupee = true;
+    speechSynthesis.cancel();                   // déclenche la fin de la phrase en cours
+    return;
+  }
+  suivante();
+}
 function suivante() {
   if (voix.enCours || !voix.attente.length) return;
-  const texte = voix.attente.shift();
-  const u = new SpeechSynthesisUtterance(texte);
+  const p = voix.attente.shift();
+  const u = new SpeechSynthesisUtterance(p.texte);
   u.lang = "fr-FR"; if (voix.francaise) u.voice = voix.francaise;
-  u.rate = 1.05;
-  voix.enCours = true;
-  const fin = () => { voix.enCours = false; suivante(); };
+  u.rate = p.prio === ALERTE ? 1.15 : 1.05;
+  voix.enCours = true; voix.courante = p;
+  const fin = () => { if (voix.courante !== p) return; voix.enCours = false; voix.courante = null; suivante(); };
   u.onend = fin; u.onerror = fin;
   speechSynthesis.speak(u);
 }
@@ -251,10 +303,33 @@ async function lance(texte, centre) {
   $("partage").onclick = partageJournal;
   setInterval(() => appelle("tic", maintenant()), 250);
   dire(["Bonjour, je suis SmartGuide. Appui long pour choisir une destination."], true);
+  demarreVision();
+  $("choix-vision").onchange = () => {
+    note("vision", $("choix-vision").value);
+    if ($("choix-vision").value === "non") { Vision.arrete(); $("etat-vision").textContent = "Vision : désactivée"; $("etat-vision").className = ""; }
+    else if (!Vision.active) demarreVision();
+  };
   if (derniereMesure) {
     const c = derniereMesure;
     appelle("position", c.latitude, c.longitude, c.heading ?? null, c.speed ?? null, maintenant(), c.accuracy);
   }
+}
+
+// ---------------------------------------------------------------- vision
+function demarreVision() {
+  if ($("choix-vision").value === "non") return;
+  Vision.demarre({
+    base: window.SMARTGUIDE_BASE_VISION || "../../vision/",
+    taille: () => $("choix-vision").value === "120x160" ? [120, 160] : [240, 320],
+    canvasImage: $("vision-image"), canvasMasque: $("vision-masque"),
+    etat: t => { $("vitesse-vision").textContent = t; },
+    resultat: (r, ms) => {
+      $("etat-vision").textContent = r.texte[0].toUpperCase() + r.texte.slice(1);
+      $("etat-vision").className = r.niveau;
+      $("vitesse-vision").textContent = `${Math.round(ms)} ms · ${(1000 / ms).toFixed(1)} images/s · confiance ${Math.round(100 * r.confiance)} %`;
+    },
+    alerte: texte => alerte(texte),
+  }).catch(e => { $("vitesse-vision").textContent = "Vision indisponible : " + e.message; journal("vision : " + e.message); });
 }
 
 function preparerVoix() {   // Android : la voix doit être lancée par un geste de l'utilisateur
