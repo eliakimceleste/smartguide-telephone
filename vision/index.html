@@ -62,7 +62,18 @@
   <video id="video" playsinline muted></video>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script>
+// Plusieurs cœurs : il faut l'isolation d'origine, apportée par sw.js (une seule
+// recharge de la page, la première fois).
+if (!window.crossOriginIsolated && "serviceWorker" in navigator && !sessionStorage.getItem("sg-isole")) {
+  sessionStorage.setItem("sg-isole", "1");
+  navigator.serviceWorker.register("sw.js").then(r => {
+    if (r.active && !navigator.serviceWorker.controller) location.reload();
+    navigator.serviceWorker.addEventListener("controllerchange", () => location.reload());
+  }).catch(() => {});
+}
+</script>
+<script src="ort/ort.wasm.min.js"></script>
 <script>
 "use strict";
 const MODELES = { int8: "modele_int8.onnx", complet: "modele.onnx" };
@@ -73,9 +84,10 @@ const $ = id => document.getElementById(id);
 
 $("legende").innerHTML = NOMS.map((n, i) => `<span style="--c:rgb(${COULEURS[i]})">${n}</span>`).join("");
 
-const moteurs = ["webgpu" in navigator ? "webgpu" : null, "wasm"].filter(Boolean);
+const moteurs = ["wasm"];  // le téléphone de test n'a pas WebGPU ; le casque utilisera la puce IA
 $("moteur").innerHTML = moteurs.map(m => `<option value="${m}">${m === "webgpu" ? "carte graphique (WebGPU)" : "processeur (WASM)"}</option>`).join("");
-ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+const COEURS = window.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+ort.env.wasm.numThreads = COEURS;
 
 let session = null, enMarche = false, voixActive = false, derniereAnnonce = 0, dernierTexte = "";
 const temps = [];
@@ -95,18 +107,18 @@ async function telechargeAvecReprise(url, essais = 5) {
     }
   }
 }
-async function octetsDuModele(nom) {
+async function octetsDe(nom, quoi) {
   let cache = null;
   try { cache = await caches.open("smartguide-modeles-v1"); } catch (e) {}
   if (cache) {
     const dejaLa = await cache.match(nom);
-    if (dejaLa) { $("chargement").textContent = "Modèle déjà enregistré sur ce téléphone."; return await dejaLa.arrayBuffer(); }
+    if (dejaLa) return await dejaLa.arrayBuffer();
   }
   const info = JSON.parse(new TextDecoder().decode(await telechargeAvecReprise(nom + ".json")));
   const morceaux = [];
   for (let i = 0; i < info.parties; i++) {
     morceaux.push(await telechargeAvecReprise(`${nom}.${String(i).padStart(3, "0")}`));
-    $("chargement").textContent = `Téléchargement du modèle : ${Math.round(100 * (i + 1) / info.parties)} % (${(info.taille / 1e6).toFixed(0)} Mo)`;
+    $("chargement").textContent = `Téléchargement ${quoi} : ${Math.round(100 * (i + 1) / info.parties)} % (${(info.taille / 1e6).toFixed(0)} Mo)`;
   }
   const octets = new Uint8Array(info.taille);
   let pos = 0;
@@ -120,10 +132,14 @@ async function chargeModele() {
   $("demarrer").disabled = true;
   $("chargement").textContent = "Chargement du modèle (" + moteur + ")…";
   try {
-    const octets = await octetsDuModele(nom);
+    if (!ort.env.wasm.wasmBinary) {   // le moteur de calcul (15 Mo), lui aussi par morceaux
+      ort.env.wasm.wasmBinary = await octetsDe("ort/ort-wasm-simd-threaded.wasm", "du moteur de calcul");
+    }
+    const octets = await octetsDe(nom, "du modèle");
     $("chargement").textContent = "Préparation du modèle…";
     session = await ort.InferenceSession.create(octets, { executionProviders: [moteur], graphOptimizationLevel: "all" });
-    $("chargement").textContent = "Modèle prêt (" + $("version").selectedOptions[0].text + ", " + moteur + ").";
+    $("chargement").textContent = "Modèle prêt (" + $("version").selectedOptions[0].text + ", " + moteur +
+      (moteur === "wasm" ? `, ${COEURS} cœur${COEURS > 1 ? "s" : ""} sur ${navigator.hardwareConcurrency || "?"}` : "") + ").";
     $("demarrer").disabled = false;
   } catch (e) {
     $("chargement").textContent = "Erreur de chargement (" + moteur + ") : " + e.message;
