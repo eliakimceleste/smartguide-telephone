@@ -12,10 +12,8 @@ const Vision = (() => {
   const PART_OBSTACLE = 0.33;   // part du couloir occupée pour signaler un obstacle
   const VU_DE_SUITE = 3;        // images consécutives avant de signaler
   const PART_CHAUSSEE = 0.5;
-  const REPETE_APRES = { obstacle: 10000, chaussee: 10000 };   // ms avant de redire la même alerte
 
   let session = null, enMarche = false, video = null, options = {}, boucleEnCours = false;
-  let vu = { cle: null, fois: 0 }, dernier = { cle: null, quand: 0 };
   const temps = [];
 
   async function telecharge(url, essais = 5) {
@@ -80,17 +78,41 @@ const Vision = (() => {
     return { texte: "—", niveau: "", confiance };
   }
 
-  // Une alerte n'est signalée que si elle est vue sur 3 images de suite, et pas
-  // plus d'une fois toutes les 10 s si rien ne change.
+  // On ne parle que quand la situation CHANGE, comme le ferait un guide :
+  // - couloir libre → encombré : une annonce ; tant qu'il reste encombré, silence,
+  //   même si le modèle hésite d'une image à l'autre sur la nature de l'obstacle ;
+  //   il doit redevenir libre 3 s avant qu'une nouvelle annonce soit possible ;
+  // - entrée sur la chaussée : une annonce, puis un rappel toutes les 15 s si l'on y reste ;
+  // - au moins 6 s entre deux alertes, quelles qu'elles soient.
+  // Une situation n'est retenue qu'après 3 images de suite.
+  const LIBRE_DEPUIS_MIN = 3000, RAPPEL_CHAUSSEE = 15000, ENTRE_ALERTES = 6000;
+  let candidat = { cle: null, fois: 0 }, situation = null, depuis = 0, libreDepuis = 0, derniereAlerte = -1e9, dernierRappel = 0;
+
+  function categorie(r) {
+    if (r.cle === "chaussee") return "chaussee";
+    if (r.cle !== undefined && r.cle !== null) return "obstacle";
+    return r.texte === "Incertain" ? null : "libre";   // incertain : on ne change rien
+  }
+
   function decide(r) {
-    if (!r.cle) { vu = { cle: null, fois: 0 }; return; }
-    vu = vu.cle === r.cle ? { cle: r.cle, fois: vu.fois + 1 } : { cle: r.cle, fois: 1 };
-    if (vu.fois < VU_DE_SUITE) return;
-    const delai = r.cle === "chaussee" ? REPETE_APRES.chaussee : REPETE_APRES.obstacle;
-    const now = performance.now();
-    if (dernier.cle === r.cle && now - dernier.quand < delai) return;
-    dernier = { cle: r.cle, quand: now };
-    options.alerte(ALERTES[r.cle], r);
+    const c = categorie(r), now = performance.now();
+    if (c === null) return;
+    candidat = candidat.cle === c ? { cle: c, fois: candidat.fois + 1 } : { cle: c, fois: 1 };
+    if (candidat.fois < VU_DE_SUITE || c === situation) {
+      if (c === situation && c === "chaussee" && now - dernierRappel > RAPPEL_CHAUSSEE && now - derniereAlerte > ENTRE_ALERTES) {
+        dernierRappel = derniereAlerte = now;
+        options.alerte(ALERTES.chaussee, r);
+      }
+      return;
+    }
+    const avant = situation;
+    situation = c; depuis = now;
+    if (c === "libre") { libreDepuis = now; return; }
+    if (c === "obstacle" && avant === "obstacle") return;
+    if (c === "obstacle" && avant === "libre" && now - libreDepuis < LIBRE_DEPUIS_MIN && libreDepuis > 0) return;
+    if (now - derniereAlerte < ENTRE_ALERTES) return;
+    derniereAlerte = now; if (c === "chaussee") dernierRappel = now;
+    options.alerte(c === "chaussee" ? ALERTES.chaussee : ALERTES[r.cle], r);
   }
 
   async function boucle() {
@@ -141,7 +163,7 @@ const Vision = (() => {
     async demarre(o) {
       await this.prepare(o);
       if (enMarche) return;
-      enMarche = true; vu = { cle: null, fois: 0 };
+      enMarche = true; candidat = { cle: null, fois: 0 }; situation = null;
       boucle();
     },
     pause() { enMarche = false; },
