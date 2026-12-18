@@ -1,0 +1,35 @@
+{
+ "mIoU": 0.7485780094250153,
+ "precision_pixels": 0.9086899462246206,
+ "iou": {
+  "autre": 0.6821890615668195,
+  "chaussée": 0.7882983480488064,
+  "zone piétonne": 0.8746293634485179,
+  "personne": 0.5072532699167658,
+  "véhicule": 0.7973464774718263,
+  "obstacle fixe": 0.8417515360973562
+ },
+ "vitesse_cpu": {
+  "ms_par_image": 179.07240650000253,
+  "images_par_seconde": 5.584333284759793
+ },
+ "parametres": 14321286,
+ "config": {
+  "donnees": "sidewalk",
+  "camvid": "~/CamVid",
+  "dossier": "photos_cotonou",
+  "encodeur": "resnet18",
+  "sans_pre_entrainement": false,
+  "taille": [
+   240,
+   320
+  ],
+  "epoques": 50,
+  "lot": 16,
+  "lr": 0.001,
+  "limite": 0,
+  "reprendre": null,
+  "sortie": "sortie_resnet18",
+  "graine": 0
+ }
+}
