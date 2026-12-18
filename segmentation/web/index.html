@@ -36,7 +36,7 @@
 <main>
   <h1>SmartGuide · vision</h1>
   <div class="bandeau" id="bandeau">Modèle v1 : ResNet-18 + U-Net entraîné sur des trottoirs belges (sidewalk-semantic, mIoU 0,75). Il n'a jamais vu de rue de Cotonou : les erreurs ici montrent ce que nos propres photos devront corriger.</div>
-  <p id="chargement">Chargement du modèle (environ 57 Mo la première fois)…</p>
+  <p id="chargement">Chargement du modèle…</p>
   <div class="ligne">
     <label>Taille d'image
       <select id="taille">
@@ -45,6 +45,11 @@
         <option value="120x160">160 × 120 (rapide)</option>
       </select></label>
     <label>Calcul <select id="moteur"></select></label>
+    <label>Modèle
+      <select id="version">
+        <option value="int8">léger, 8 bits (14 Mo)</option>
+        <option value="complet">complet (57 Mo)</option>
+      </select></label>
   </div>
   <button class="gros" id="demarrer" disabled>Démarrer la caméra</button>
   <div id="vue"><canvas id="image"></canvas><canvas id="masque"></canvas><div id="couloir"></div></div>
@@ -60,7 +65,7 @@
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script>
 "use strict";
-const MODELE = window.SMARTGUIDE_MODELE || "modele.onnx";
+const MODELES = { int8: "modele_int8.onnx", complet: "modele.onnx" };
 const NOMS = ["autre", "chaussée", "zone piétonne", "personne", "véhicule", "obstacle fixe"];
 const COULEURS = [[70, 70, 70], [220, 40, 40], [40, 200, 80], [255, 210, 0], [40, 120, 255], [190, 90, 255]];
 const MOYENNE = [0.485, 0.456, 0.406], ECART = [0.229, 0.224, 0.225];
@@ -75,19 +80,59 @@ ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
 let session = null, enMarche = false, voixActive = false, derniereAnnonce = 0, dernierTexte = "";
 const temps = [];
 
+// Le modèle est publié en morceaux de 2 Mo (fichier.json donne leur nombre) :
+// chaque morceau est réessayé s'il échoue, et le modèle complet est gardé
+// dans le téléphone (Cache Storage) pour ne plus être téléchargé.
+async function telechargeAvecReprise(url, essais = 5) {
+  for (let k = 1; ; k++) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return await r.arrayBuffer();
+    } catch (e) {
+      if (k >= essais) throw new Error(url.split("/").pop() + " : " + e.message);
+      await new Promise(ok => setTimeout(ok, 1500 * k));
+    }
+  }
+}
+async function octetsDuModele(nom) {
+  let cache = null;
+  try { cache = await caches.open("smartguide-modeles-v1"); } catch (e) {}
+  if (cache) {
+    const dejaLa = await cache.match(nom);
+    if (dejaLa) { $("chargement").textContent = "Modèle déjà enregistré sur ce téléphone."; return await dejaLa.arrayBuffer(); }
+  }
+  const info = JSON.parse(new TextDecoder().decode(await telechargeAvecReprise(nom + ".json")));
+  const morceaux = [];
+  for (let i = 0; i < info.parties; i++) {
+    morceaux.push(await telechargeAvecReprise(`${nom}.${String(i).padStart(3, "0")}`));
+    $("chargement").textContent = `Téléchargement du modèle : ${Math.round(100 * (i + 1) / info.parties)} % (${(info.taille / 1e6).toFixed(0)} Mo)`;
+  }
+  const octets = new Uint8Array(info.taille);
+  let pos = 0;
+  for (const m of morceaux) { octets.set(new Uint8Array(m), pos); pos += m.byteLength; }
+  if (cache) { try { await cache.put(nom, new Response(octets)); } catch (e) {} }
+  return octets.buffer;
+}
+
 async function chargeModele() {
-  const moteur = $("moteur").value;
+  const moteur = $("moteur").value, nom = MODELES[$("version").value];
+  $("demarrer").disabled = true;
   $("chargement").textContent = "Chargement du modèle (" + moteur + ")…";
   try {
-    session = await ort.InferenceSession.create(MODELE, { executionProviders: [moteur], graphOptimizationLevel: "all" });
-    $("chargement").textContent = "Modèle prêt (" + moteur + ").";
+    const octets = await octetsDuModele(nom);
+    $("chargement").textContent = "Préparation du modèle…";
+    session = await ort.InferenceSession.create(octets, { executionProviders: [moteur], graphOptimizationLevel: "all" });
+    $("chargement").textContent = "Modèle prêt (" + $("version").selectedOptions[0].text + ", " + moteur + ").";
     $("demarrer").disabled = false;
   } catch (e) {
     $("chargement").textContent = "Erreur de chargement (" + moteur + ") : " + e.message;
     if (moteur === "webgpu") { $("moteur").value = "wasm"; return chargeModele(); }
   }
 }
-$("moteur").onchange = () => { enMarche = false; chargeModele(); };
+$("moteur").onchange = $("version").onchange = () => {
+  enMarche = false; $("demarrer").textContent = "Démarrer la caméra"; chargeModele();
+};
 
 function taille() { const [h, w] = $("taille").value.split("x").map(Number); return { h, w }; }
 
