@@ -1,19 +1,20 @@
 // SmartGuide : la vision dans la page de guidage.
 // Caméra arrière → modèle de segmentation (ResNet-18 + U-Net, 8 bits) → règle du
-// couloir de marche → alertes. Les alertes passent avant les consignes de
-// guidage (règle de priorité du cahier des charges) : c'est la page qui les dit.
+// couloir de marche → alertes. La vision ne tourne que pendant un trajet ; ses
+// alertes ne coupent jamais les indications de direction (c'est la page qui les dit).
 "use strict";
 const Vision = (() => {
   const NOMS = ["autre", "chaussée", "zone piétonne", "personne", "véhicule", "obstacle fixe"];
   const COULEURS = [[70, 70, 70], [220, 40, 40], [40, 200, 80], [255, 210, 0], [40, 120, 255], [190, 90, 255]];
   const MOYENNE = [0.485, 0.456, 0.406], ECART = [0.229, 0.224, 0.225];
-  const ALERTES = { 3: "Personne devant.", 4: "Véhicule devant.", 5: "Obstacle devant.", chaussee: "Attention, vous êtes sur la chaussée." };
+  const ALERTES = { 3: "Personne devant.", 4: "Véhicule devant.", 5: "Obstacle devant.", chaussee: "Attention, chaussée." };
   const CONFIANCE_MIN = 0.6;    // en dessous, le modèle n'est pas sûr : on ne dit rien
-  const PART_OBSTACLE = 0.15;   // part du couloir occupée pour signaler un obstacle
+  const PART_OBSTACLE = 0.33;   // part du couloir occupée pour signaler un obstacle
+  const VU_DE_SUITE = 3;        // images consécutives avant de signaler
   const PART_CHAUSSEE = 0.5;
-  const REPETE_APRES = { obstacle: 5000, chaussee: 8000 };   // ms avant de redire la même alerte
+  const REPETE_APRES = { obstacle: 10000, chaussee: 10000 };   // ms avant de redire la même alerte
 
-  let session = null, enMarche = false, video = null, options = {};
+  let session = null, enMarche = false, video = null, options = {}, boucleEnCours = false;
   let vu = { cle: null, fois: 0 }, dernier = { cle: null, quand: 0 };
   const temps = [];
 
@@ -79,12 +80,12 @@ const Vision = (() => {
     return { texte: "—", niveau: "", confiance };
   }
 
-  // Une alerte n'est dite que si elle est vue sur deux images de suite, et pas
-  // plus d'une fois toutes les 5 s (8 s pour la chaussée) si rien ne change.
+  // Une alerte n'est signalée que si elle est vue sur 3 images de suite, et pas
+  // plus d'une fois toutes les 10 s si rien ne change.
   function decide(r) {
     if (!r.cle) { vu = { cle: null, fois: 0 }; return; }
     vu = vu.cle === r.cle ? { cle: r.cle, fois: vu.fois + 1 } : { cle: r.cle, fois: 1 };
-    if (vu.fois < 2) return;
+    if (vu.fois < VU_DE_SUITE) return;
     const delai = r.cle === "chaussee" ? REPETE_APRES.chaussee : REPETE_APRES.obstacle;
     const now = performance.now();
     if (dernier.cle === r.cle && now - dernier.quand < delai) return;
@@ -93,6 +94,8 @@ const Vision = (() => {
   }
 
   async function boucle() {
+    if (boucleEnCours) return;
+    boucleEnCours = true;
     const ci = options.canvasImage, cm = options.canvasMasque;
     while (enMarche) {
       const [h, w] = options.taille();
@@ -116,14 +119,16 @@ const Vision = (() => {
       const r = analyse(s, h, w);
       const tri = [...temps].sort((a, b) => a - b), ms = tri[tri.length >> 1];
       options.resultat(r, ms);
-      decide(r);
+      if (enMarche) decide(r);
       await new Promise(ok => setTimeout(ok, 0));
     }
+    boucleEnCours = false;
   }
 
   return {
     // options : base, taille(), canvasImage, canvasMasque, etat(texte), resultat(r, ms), alerte(texte, r)
-    async demarre(o) {
+    // Charge le modèle et ouvre la caméra sans analyser : le départ sera immédiat.
+    async prepare(o) {
       options = o;
       if (!session) { options.etat("Chargement de la vision…"); await charge(o.base); }
       if (!video) {
@@ -131,10 +136,15 @@ const Vision = (() => {
         video = document.createElement("video"); video.playsInline = true; video.muted = true; video.srcObject = flux;
         await video.play();
       }
-      enMarche = true;
-      options.etat(`Vision active (${ort.env.wasm.numThreads} cœur${ort.env.wasm.numThreads > 1 ? "s" : ""})`);
+      options.etat(`Vision prête (${ort.env.wasm.numThreads} cœur${ort.env.wasm.numThreads > 1 ? "s" : ""}), en attente d'un trajet`);
+    },
+    async demarre(o) {
+      await this.prepare(o);
+      if (enMarche) return;
+      enMarche = true; vu = { cle: null, fois: 0 };
       boucle();
     },
+    pause() { enMarche = false; },
     arrete() {
       enMarche = false;
       if (video) { video.srcObject.getTracks().forEach(t => t.stop()); video = null; }

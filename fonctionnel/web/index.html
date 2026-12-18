@@ -126,9 +126,10 @@ function journal(texte) {
 }
 
 // ---------------------------------------------------------------- voix
-// Une phrase est dite à la fois, par priorité (cahier des charges) :
-//   ALERTE (obstacle, chaussée) > GUIDE (consignes, menu).
-// Une alerte coupe la consigne en cours, qui est redite juste après. Pendant le
+// Une phrase est dite à la fois, et aucune n'est jamais coupée. Les indications
+// de direction passent avant les alertes de la vision : une alerte attend la fin
+// des consignes, et elle est abandonnée si elle a plus de 3 s quand vient son
+// tour. L'avertissement immédiat d'une alerte, c'est la vibration. Pendant le
 // guidage, de nouvelles consignes remplacent celles qui attendaient encore.
 const ALERTE = 2, GUIDE = 1;
 const voix = { attente: [], enCours: false, courante: null, francaise: null };
@@ -147,20 +148,19 @@ function dire(phrases, garder) {
   $("phrase").textContent = phrases[phrases.length - 1];
   suivante();
 }
+const AGE_MAX_ALERTE = 3000;   // ms
 function alerte(texte) {
   journal("⚠ « " + texte + " »"); note("alerte", texte);
   if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
-  voix.attente = [{ texte, prio: ALERTE }].concat(voix.attente.filter(p => p.prio !== ALERTE));
-  if (voix.enCours && voix.courante && voix.courante.prio < ALERTE) {
-    voix.attente.splice(1, 0, voix.courante);   // la consigne coupée sera redite après l'alerte
-    voix.courante.coupee = true;
-    speechSynthesis.cancel();                   // déclenche la fin de la phrase en cours
-    return;
-  }
+  // Une seule alerte en attente (la plus récente), toujours après les consignes.
+  voix.attente = voix.attente.filter(p => p.prio !== ALERTE).concat([{ texte, prio: ALERTE, quand: performance.now() }]);
   suivante();
 }
 function suivante() {
-  if (voix.enCours || !voix.attente.length) return;
+  if (voix.enCours) return;
+  voix.attente.sort((a, b) => a.prio - b.prio);   // consignes (GUIDE) d'abord, l'ordre est gardé
+  voix.attente = voix.attente.filter(p => p.prio !== ALERTE || performance.now() - p.quand < AGE_MAX_ALERTE);
+  if (!voix.attente.length) return;
   const p = voix.attente.shift();
   const u = new SpeechSynthesisUtterance(p.texte);
   u.lang = "fr-FR"; if (voix.francaise) u.voice = voix.francaise;
@@ -178,6 +178,7 @@ function appelle(fn, ...args) {
   const phrases = r.toJs(); r.destroy();
   if (phrases.length) dire(phrases, session.doit_garder());
   const etat = session.etat;
+  suitVision(etat);
   $("etat-guidage").innerHTML = etat === "guidage" ? "<b>Guidage en cours</b> · appui court : répéter · appui long : arrêter"
                                : etat === "menu" ? "<b>Menu des destinations</b>" : "Accueil";
 }
@@ -303,11 +304,11 @@ async function lance(texte, centre) {
   $("partage").onclick = partageJournal;
   setInterval(() => appelle("tic", maintenant()), 250);
   dire(["Bonjour, je suis SmartGuide. Appui long pour choisir une destination."], true);
-  demarreVision();
+  prepareVision();
   $("choix-vision").onchange = () => {
     note("vision", $("choix-vision").value);
     if ($("choix-vision").value === "non") { Vision.arrete(); $("etat-vision").textContent = "Vision : désactivée"; $("etat-vision").className = ""; }
-    else if (!Vision.active) demarreVision();
+    else { prepareVision(); suitVision(session.etat); }
   };
   if (derniereMesure) {
     const c = derniereMesure;
@@ -316,9 +317,23 @@ async function lance(texte, centre) {
 }
 
 // ---------------------------------------------------------------- vision
-function demarreVision() {
+// La vision ne tourne que pendant un trajet (destination choisie).
+function suitVision(etat) {
   if ($("choix-vision").value === "non") return;
-  Vision.demarre({
+  if (etat === "guidage" && !Vision.active) {
+    Vision.demarre(optionsVision()).catch(e => { $("vitesse-vision").textContent = "Vision indisponible : " + e.message; });
+  } else if (etat !== "guidage" && Vision.active) {
+    Vision.pause();
+    $("etat-vision").textContent = "Vision : en attente d'un trajet"; $("etat-vision").className = "";
+  }
+}
+function prepareVision() {
+  if ($("choix-vision").value === "non") return;
+  $("etat-vision").textContent = "Vision : en attente d'un trajet";
+  Vision.prepare(optionsVision()).catch(e => { $("vitesse-vision").textContent = "Vision indisponible : " + e.message; journal("vision : " + e.message); });
+}
+function optionsVision() {
+  return {
     base: window.SMARTGUIDE_BASE_VISION || "../../vision/",
     taille: () => $("choix-vision").value === "120x160" ? [120, 160] : [240, 320],
     canvasImage: $("vision-image"), canvasMasque: $("vision-masque"),
@@ -329,7 +344,7 @@ function demarreVision() {
       $("vitesse-vision").textContent = `${Math.round(ms)} ms · ${(1000 / ms).toFixed(1)} images/s · confiance ${Math.round(100 * r.confiance)} %`;
     },
     alerte: texte => alerte(texte),
-  }).catch(e => { $("vitesse-vision").textContent = "Vision indisponible : " + e.message; journal("vision : " + e.message); });
+  };
 }
 
 function preparerVoix() {   // Android : la voix doit être lancée par un geste de l'utilisateur
