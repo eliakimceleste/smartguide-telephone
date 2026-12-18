@@ -12,7 +12,7 @@ from PIL import Image
 
 import donnees as D
 from classes import COULEURS, IGNORE, NB_CLASSES, NOMS
-from modele import SegmentationUNet
+from modele import DECODEURS, cree
 
 PALETTE = np.array(COULEURS + [(0, 0, 0)] * (256 - len(COULEURS)), dtype=np.uint8)
 PALETTE[IGNORE] = (0, 0, 0)
@@ -50,6 +50,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--poids", required=True)
     p.add_argument("--encodeur", default="resnet18")
+    p.add_argument("--decodeur", choices=list(DECODEURS), default="standard")
     p.add_argument("--donnees", choices=["sidewalk", "camvid", "dossier"], default="sidewalk")
     p.add_argument("--camvid", default="~/CamVid")
     p.add_argument("--dossier", default="photos_cotonou/test")
@@ -59,7 +60,7 @@ def main():
     p.add_argument("--sortie", default="visuels")
     a = p.parse_args()
     os.makedirs(a.sortie, exist_ok=True)
-    m = SegmentationUNet(NB_CLASSES, a.encodeur, pre_entraine=False)
+    m = cree(NB_CLASSES, a.encodeur, a.decodeur, pre_entraine=False)
     m.load_state_dict(torch.load(a.poids, map_location="cpu"))
     m.eval()
     t = D.Transformation(tuple(a.taille), entrainement=False)

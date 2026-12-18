@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from classes import NB_CLASSES
-from modele import SegmentationUNet
+from modele import DECODEURS, cree
 
 
 def exporte(modele, fichier, taille=(240, 320)):
@@ -29,9 +29,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--poids", required=True)
     p.add_argument("--encodeur", default="resnet18")
+    p.add_argument("--decodeur", choices=list(DECODEURS), default="standard")
     p.add_argument("--taille", type=int, nargs=2, default=[240, 320])
     p.add_argument("--sortie", default="smartguide_seg.onnx")
     a = p.parse_args()
-    m = SegmentationUNet(NB_CLASSES, a.encodeur, pre_entraine=False)
+    m = cree(NB_CLASSES, a.encodeur, a.decodeur, pre_entraine=False)
     m.load_state_dict(torch.load(a.poids, map_location="cpu"))
     print(exporte(m, a.sortie, tuple(a.taille)))

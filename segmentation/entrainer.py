@@ -21,7 +21,7 @@ from torch import nn
 import donnees as D
 from classes import IGNORE, NB_CLASSES
 from mesures import evalue, tableau, vitesse
-from modele import SegmentationUNet, nb_parametres
+from modele import DECODEURS, cree, nb_parametres
 
 
 def jeux(args):
@@ -42,6 +42,8 @@ def main(liste=None):
     p.add_argument("--camvid", default="~/CamVid")
     p.add_argument("--dossier", default="photos_cotonou")
     p.add_argument("--encodeur", choices=["resnet18", "mobilenetv3"], default="resnet18")
+    p.add_argument("--decodeur", choices=list(DECODEURS), default="standard",
+                   help="leger : deux fois moins de canaux, pour le téléphone et la carte")
     p.add_argument("--sans-pre-entrainement", action="store_true", help="pour l'expérience de comparaison")
     p.add_argument("--taille", type=int, nargs=2, default=[240, 320], metavar=("H", "L"))
     p.add_argument("--epoques", type=int, default=40)
@@ -66,10 +68,10 @@ def main(liste=None):
                                                       drop_last=m and len(j) > args.lot)
     c_ent, c_val, c_test = charge(entrainement, True), charge(validation, False), charge(test, False)
 
-    modele = SegmentationUNet(NB_CLASSES, args.encodeur, pre_entraine=not args.sans_pre_entrainement).to(appareil)
+    modele = cree(NB_CLASSES, args.encodeur, args.decodeur, pre_entraine=not args.sans_pre_entrainement).to(appareil)
     if args.reprendre:
         modele.load_state_dict(torch.load(args.reprendre, map_location=appareil))
-    print(f"{args.encodeur} : {nb_parametres(modele) / 1e6:.1f} M paramètres, {len(entrainement)} images "
+    print(f"{args.encodeur} + décodeur {args.decodeur} : {nb_parametres(modele) / 1e6:.1f} M paramètres, {len(entrainement)} images "
           f"d'entraînement, appareil {appareil}")
 
     poids = D.poids_des_classes(entrainement, NB_CLASSES).to(appareil)
