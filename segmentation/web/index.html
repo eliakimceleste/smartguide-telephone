@@ -59,6 +59,13 @@
   <p>Le cadre en pointillés est le couloir de marche, droit devant. Tenez le téléphone à hauteur de poitrine,
     caméra vers l'avant, légèrement incliné vers le sol.</p>
   <button class="gros" id="voix" style="background:transparent;color:var(--accent)">Voix : désactivée</button>
+  <h1 style="margin-top:18px">Collecte de photos pour Cotonou</h1>
+  <p>Pendant que la caméra tourne, une photo (640 × 480) est prise toutes les 2 secondes, avec ce téléphone tenu à
+    hauteur de poitrine : exactement ce que verra le modèle. Les photos restent sur le téléphone jusqu'à leur téléchargement.</p>
+  <button class="gros" id="collecte" style="background:transparent;color:var(--accent)">Collecte : arrêtée</button>
+  <p id="compte-photos">0 photo</p>
+  <button class="gros" id="telecharger-photos" style="background:transparent;color:var(--accent)">Télécharger les photos (zip)</button>
+  <button class="gros" id="effacer-photos" style="background:transparent;color:#ff8a7a;border-color:#ff8a7a">Effacer les photos du téléphone</button>
   <video id="video" playsinline muted></video>
 </main>
 
@@ -226,5 +233,6 @@ $("voix").onclick = () => {
 };
 chargeModele();
 </script>
+<script src="collecte.js"></script>
 </body>
 </html>
