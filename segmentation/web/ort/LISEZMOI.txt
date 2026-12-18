@@ -1,0 +1,2 @@
+onnxruntime-web 1.31.1 (MIT, Microsoft), copié depuis npm pour être servi par le même site que la page
+(nécessaire pour utiliser plusieurs cœurs).
