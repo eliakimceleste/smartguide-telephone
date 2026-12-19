@@ -36,7 +36,7 @@
 <main>
   <h1>SmartGuide · vision</h1>
   <div class="bandeau" id="bandeau">Modèle v1 : ResNet-18 + U-Net entraîné sur des trottoirs belges (sidewalk-semantic, mIoU 0,75). Il n'a jamais vu de rue de Cotonou : les erreurs ici montrent ce que nos propres photos devront corriger.</div>
-  <p id="chargement">Chargement du modèle…</p>
+  <p id="chargement">Le modèle se charge quand vous démarrez la caméra. La collecte de photos n'en a pas besoin.</p>
   <div class="ligne">
     <label>Taille d'image
       <select id="taille">
@@ -51,7 +51,7 @@
         <option value="complet">complet (57 Mo)</option>
       </select></label>
   </div>
-  <button class="gros" id="demarrer" disabled>Démarrer la caméra</button>
+  <button class="gros" id="demarrer">Démarrer la caméra (avec le modèle)</button>
   <div id="vue"><canvas id="image"></canvas><canvas id="masque"></canvas><div id="couloir"></div></div>
   <div id="etat">—</div>
   <div id="mesures">—</div>
@@ -60,8 +60,9 @@
     caméra vers l'avant, légèrement incliné vers le sol.</p>
   <button class="gros" id="voix" style="background:transparent;color:var(--accent)">Voix : désactivée</button>
   <h1 style="margin-top:18px">Collecte de photos pour Cotonou</h1>
-  <p>Pendant que la caméra tourne, une photo (640 × 480) est prise toutes les 2 secondes, avec ce téléphone tenu à
-    hauteur de poitrine : exactement ce que verra le modèle. Les photos restent sur le téléphone jusqu'à leur téléchargement.</p>
+  <p>Le bouton « Collecte » ouvre la caméra seule, <b>sans le modèle</b> : rien à télécharger, moins de batterie.
+    Une photo (640 × 480) toutes les 2 secondes, téléphone tenu à hauteur de poitrine : exactement ce que verra le
+    modèle. Les photos restent sur le téléphone jusqu'à leur téléchargement.</p>
   <button class="gros" id="collecte" style="background:transparent;color:var(--accent)">Collecte : arrêtée</button>
   <p id="compte-photos">0 photo</p>
   <button class="gros" id="telecharger-photos" style="background:transparent;color:var(--accent)">Télécharger les photos (zip)</button>
@@ -154,7 +155,7 @@ async function chargeModele() {
   }
 }
 $("moteur").onchange = $("version").onchange = () => {
-  enMarche = false; $("demarrer").textContent = "Démarrer la caméra"; chargeModele();
+  enMarche = false; $("demarrer").textContent = "Démarrer la caméra (avec le modèle)"; chargeModele();
 };
 
 function taille() { const [h, w] = $("taille").value.split("x").map(Number); return { h, w }; }
@@ -217,8 +218,11 @@ function analyse(classes, h, w) {
 }
 
 $("demarrer").onclick = async () => {
-  if (enMarche) { enMarche = false; $("demarrer").textContent = "Démarrer la caméra"; return; }
+  if (enMarche) { enMarche = false; $("demarrer").textContent = "Démarrer la caméra (avec le modèle)"; return; }
+  if (!session) { await chargeModele(); if (!session) return; }
   try {
+    const v0 = $("video");
+    if (v0.srcObject) v0.srcObject.getTracks().forEach(t => t.stop());   // caméra ouverte par la collecte
     const flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 640, height: 480 }, audio: false });
     const v = $("video"); v.srcObject = flux; await v.play();
     try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch (e) {}
@@ -231,7 +235,6 @@ $("voix").onclick = () => {
   $("voix").textContent = "Voix : " + (voixActive ? "activée" : "désactivée");
   if (voixActive) { const u = new SpeechSynthesisUtterance("Voix activée"); u.lang = "fr-FR"; speechSynthesis.speak(u); }
 };
-chargeModele();
 </script>
 <script src="collecte.js"></script>
 </body>

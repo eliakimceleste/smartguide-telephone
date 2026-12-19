@@ -64,9 +64,33 @@
     return new Blob([...parties, ...central, new Uint8Array(fin.buffer)], { type: "application/zip" });
   }
 
-  $("collecte").onclick = () => {
-    if (minuteur) { clearInterval(minuteur); minuteur = null; $("collecte").textContent = "Collecte : arrêtée"; return; }
-    if (!$("video").videoWidth) { $("chargement").textContent = "Démarrez d'abord la caméra."; return; }
+  // La collecte ouvre la caméra elle-même, sans le modèle (rien à charger, moins de
+  // batterie). Si la caméra tourne déjà avec le modèle, elle l'utilise telle quelle.
+  let cameraPropre = false, apercu = null;
+  function montreApercu() {
+    const v = $("video"), c = $("image"), m = $("masque");
+    c.width = 320; c.height = 240;
+    m.getContext("2d").clearRect(0, 0, m.width, m.height);
+    apercu = setInterval(() => c.getContext("2d").drawImage(v, 0, 0, 320, 240), 250);
+  }
+  async function arreteCollecte() {
+    clearInterval(minuteur); minuteur = null;
+    clearInterval(apercu); apercu = null;
+    if (cameraPropre) { $("video").srcObject.getTracks().forEach(t => t.stop()); $("video").srcObject = null; cameraPropre = false; }
+    $("collecte").textContent = "Collecte : arrêtée";
+  }
+  $("collecte").onclick = async () => {
+    if (minuteur) return arreteCollecte();
+    const v = $("video");
+    if (!v.srcObject) {
+      try {
+        v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 640, height: 480 }, audio: false });
+        await v.play();
+        cameraPropre = true;
+        montreApercu();
+        try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch (e) {}
+      } catch (e) { $("chargement").textContent = "Caméra refusée ou absente : " + e.message; return; }
+    }
     minuteur = setInterval(prendPhoto, 2000);
     $("collecte").textContent = "Collecte : en cours (appuyez pour arrêter)";
   };
