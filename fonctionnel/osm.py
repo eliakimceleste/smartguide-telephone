@@ -66,8 +66,8 @@ def telecharge(centre, rayon, sortie):
     return voies, lieux
 
 
-def charge_categories(fichier=os.path.join(ICI, "categories_osm.json")):
-    with open(fichier, encoding="utf-8") as f:
+def charge_categories(fichier=None):
+    with open(fichier or os.path.join(ICI, "categories_osm.json"), encoding="utf-8") as f:
         return json.load(f)
 
 

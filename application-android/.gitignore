@@ -1,0 +1,5 @@
+.gradle/
+build/
+local.properties
+app/python-commun/
+app/src/main/assets/categories_osm.json
