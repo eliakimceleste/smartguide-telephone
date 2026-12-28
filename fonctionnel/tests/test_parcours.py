@@ -179,3 +179,9 @@ def test_pas_de_reseau(tmp_path):
     p = Parcours(); p.position(6.37, 2.35, None, 0, 0)
     assert "Internet" in dits(p.carte_impossible())
     assert p.parole("réessaie", 1)[-1] == {"charger_carte": [6.37, 2.35]}
+
+
+def test_pas_de_long_silence_pendant_le_chargement(tmp_path):
+    p = Parcours(); p.position(6.37, 2.35, None, 0, 100.0)
+    assert p.tic(101) == [] and "un instant" in dits(p.tic(102.1))
+    assert p.tic(110) == [] and "un instant" in dits(p.tic(115))

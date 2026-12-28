@@ -64,6 +64,7 @@ class Parcours:
         self.guide = self.suiveur = None
         self.derniere = ""      # dernière consigne, pour « répète »
         self.dernier_cap = -10.0
+        self.attente_dite, self.patience = 0.0, False
 
     # ------------------------------------------------------------- démarrage
     def demarre(self):
@@ -87,6 +88,7 @@ class Parcours:
         self.mesure = Mesure((lat, lon), cap, instant, vitesse, precision)
         if self.etat == "accueil":
             self.etat = "carte"
+            self.attente_dite = instant
             return [{"charger_carte": [lat, lon]}]
         if self.etat == "guidage":
             self.suiveur.mesure(self.mesure)
@@ -278,6 +280,10 @@ class Parcours:
                 dire("Voulez-vous aller ailleurs ? Oui ou non ?"), ECOUTER]
 
     def tic(self, instant):
+        # Pas de long silence pendant le chargement : la personne ne voit pas l'écran.
+        if self.etat == "carte" and instant - self.attente_dite >= (12 if self.patience else 2):
+            self.attente_dite, self.patience = instant, True
+            return [dire("Je prépare la carte, un instant.")]
         if self.question is not None or self.mesure is None:
             return []
         if self.etat == "orientation":
@@ -296,7 +302,7 @@ class Parcours:
             if self.mesure is None:
                 self.etat = "accueil"
                 return []
-            self.etat = "carte"
+            self.etat, self.attente_dite, self.patience = "carte", instant, True
             return [dire("Je réessaie."), {"charger_carte": list(self.mesure.position)}]
         if self.etat == "menu":
             return self._entend_menu(phrase)
