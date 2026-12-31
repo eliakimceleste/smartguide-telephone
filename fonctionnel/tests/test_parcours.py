@@ -64,46 +64,32 @@ class Marcheur:
             limite -= 0.25
 
 
-def test_lecture_par_trois_et_choix_par_numero(tmp_path):
+def test_un_lieu_a_la_fois_et_oui(tmp_path):
     p, a = au_menu(tmp_path)
-    assert "Maison" not in dits(a)
-    assert "Un :" in dits(a) and "Trois :" in dits(a) and "suite" in dits(a) and ecoute(a)
-    deuxieme = p.plan.nom(p.liste[1][0])
-    a = p.parole("Deux.", 1)
-    assert deuxieme in dits(a) and "Oui ou non" in dits(a) and ecoute(a)
-    a = p.parole("non", 2)
-    assert p.etat == "menu" and "Un :" in dits(a)
+    noms = [p.plan.nom(i) for i, _ in p.liste]
+    assert "Maison" not in dits(a) and noms[0] in dits(a) and noms[1] not in dits(a)
+    assert a[-1]["attente"] == 3 and "oui" in a[-1]["mots"]
+    assert "suite" not in dits(a) and "numéro" not in dits(a)
+    assert noms[1] in dits(p.parole("", 1))                 # silence : suivant
+    assert noms[2] in dits(p.parole("non", 2))              # non : suivant
+    assert noms[3] in dits(p.parole("brouhaha", 3))         # bruit : suivant
+    a = p.parole("Oui.", 4)
+    assert f"C'est parti pour {noms[3]}" in dits(a) and p.etat == "orientation"
 
 
-def test_suite_puis_retour_au_debut(tmp_path):
-    p, premier = au_menu(tmp_path)
-    a = p.parole("suite", 1)
-    assert p.plan.nom(p.liste[3][0]) in dits(a)
-    a = p.parole("suite", 2)
-    assert "fin de la liste" in dits(a) and p.plan.nom(p.liste[0][0]) in dits(a)
-
-
-def test_nom_pas_encore_lu_et_faute(tmp_path):
+def test_fin_de_liste_puis_silence(tmp_path):
     p, _ = au_menu(tmp_path)
-    a = p.parole("je veux aller à l'église saint michel", 1)
-    assert "Église Saint-Michel" in dits(a)
-    p.parole("non", 2)
-    a = p.parole("la farmacie", 3)       # la plus proche des pharmacies
-    assert "Pharmacie" in dits(a) and p.etat == "confirmation"
-
-
-def test_silence_et_incompris(tmp_path):
-    p, _ = au_menu(tmp_path)
-    assert "pas compris" in dits(p.parole("xyz brouhaha", 1))
-    assert ecoute(p.parole("", 2)) and ecoute(p.parole("", 3))
-    a = p.parole("", 4)
-    assert "touche de volume" in dits(a) and not ecoute(a)
-    assert p.etat == "menu" and p.parole("un", 60) and p.etat == "confirmation"
+    n, tout = len(p.liste), []
+    for k in range(2 * n):
+        tout.append(p.parole("", k))
+    assert "Je reprends au début" in dits(tout[n - 1])
+    assert p.etat == "menu_pause" and not ecoute(tout[-1])
+    assert "Voici les lieux" in dits(p.parole("liste", 99)) and p.etat == "menu"
 
 
 def depart(tmp_path, cap_faux=150):
     p, _ = au_menu(tmp_path)
-    p.parole("trois", 5); a = p.parole("oui", 9)
+    p.parole("", 5); p.parole("", 7); a = p.parole("oui", 9)
     assert "C'est parti" in dits(a) and p.etat == "orientation"
     m = Marcheur(p, (p._cap_depart() + cap_faux) % 360, 10.0)
     return p, m
@@ -124,7 +110,7 @@ def test_trajet_complet(tmp_path):
     assert p.etat == "fin", m.journal
     assert "arrivé près de" in " ".join(m.journal)
     assert not any("quitté" in x for x in m.journal), m.journal
-    assert "Un :" in dits(p.parole("oui", m.t))
+    assert "Voici les lieux" in dits(p.parole("oui", m.t))
 
 
 def test_questions_en_marchant(tmp_path):

@@ -1,7 +1,7 @@
 """Parcours complet de la personne, à la voix, sans écran ni choix de carte.
 
-Accueil → lecture des lieux proches, trois par trois → choix par numéro ou
-par nom → confirmation → orientation → guidage → arrivée.
+Accueil → lecture des lieux proches, un par un ; la personne dit « oui »
+quand elle entend le sien → orientation → guidage → arrivée.
 
 Ce module ne dépend ni du téléphone ni du casque : il reçoit ce qui se passe
 (position, boussole, phrase entendue) et renvoie ce qu'il faut faire, sous
@@ -10,28 +10,23 @@ forme d'une liste d'actions :
     {"dire": "texte", "remplace": bool}   phrase à dire. `remplace` : elle
                                           prend la place des phrases qui
                                           attendent (jamais de celle en cours)
-    {"ecouter": True}                     quand tout est dit : bip, puis écoute
+    {"ecouter": True, "attente", "mots"}  quand tout est dit : bip, puis écoute
     {"charger_carte": [lat, lon]}         préparer la carte de cet endroit
 
 L'hôte appelle `tic` environ 4 fois par seconde, sauf pendant l'écoute.
 """
-import re
-
 import geo
 from cartes import RAYON_LIEUX
-from commandes import _contient, candidats_destination, normalise
+from commandes import _contient, normalise
 from guidage import Guide, metres, mot_direction
 from osm import plan_depuis_osm
 from position import Mesure
 from suivi import Suiveur
 
-PAR_GROUPE = 3
-SILENCES_MAX = 3        # après, on attend que la personne appuie pour parler
+ATTENTE_OUI = 3         # s laissées pour dire « oui » après chaque lieu
+TOURS_MAX = 2           # lectures complètes de la liste avant de se taire
 VITESSE_MARCHE = 1.0    # m/s, prudente
-NOMBRES = ["Un", "Deux", "Trois"]
-MOTS_NOMBRES = [("1", "un", "une", "premier", "premiere", "numero un"),
-                ("2", "deux", "deuxieme", "second", "seconde"),
-                ("3", "trois", "troisieme")]
+OUI = ["oui", "ouais", "wi"]     # « wi » : « oui » mal transcrit
 RAPPEL_BOUTON = "Pour me parler, tenez une touche de volume."
 
 
@@ -43,7 +38,10 @@ def dire(texte, remplace=False):
     return {"dire": texte, "remplace": remplace}
 
 
-ECOUTER = {"ecouter": True}
+def ecouter(attente=6):
+    """Écoute d'une réponse par oui ou non. `attente` : secondes laissées pour
+    commencer à parler ; `mots` : suffisent dès qu'ils sont entendus."""
+    return {"ecouter": True, "attente": attente, "mots": OUI + ["non"]}
 
 
 def ouvre_plan(fichier_carte):
@@ -53,11 +51,10 @@ def ouvre_plan(fichier_carte):
 
 class Parcours:
     def __init__(self):
-        self.etat = "accueil"   # accueil, carte, menu, confirmation, orientation, guidage, fin
+        self.etat = "accueil"   # accueil, carte, menu, menu_pause, orientation, guidage, fin
         self.plan = None
         self.mesure = None
         self.boussole = None    # (cap en degrés, instant)
-        self.groupe = 0
         self.lieu = None
         self.silences = 0
         self.question = None    # question oui/non posée pendant le trajet
@@ -120,88 +117,41 @@ class Parcours:
 
     def _menu(self, avant=""):
         self.liste = self._lieux_proches()
-        self.groupe, self.silences = 0, 0
+        self.rang, self.tours = 0, 0
         if not self.liste:
             self.etat = "accueil_erreur"
             return [dire(avant + "Je ne connais aucun lieu à moins d'un kilomètre d'ici.")]
         self.etat = "menu"
-        return self._lit_groupe(avant + "Voici les lieux proches. ")
+        return self._lit_lieu(avant + "Voici les lieux proches. Dites oui quand vous entendez le vôtre. ")
 
-    def _lit_groupe(self, avant=""):
-        debut = self.groupe * PAR_GROUPE
-        groupe = self.liste[debut:debut + PAR_GROUPE]
-        lignes = [f"{NOMBRES[n]} : {self.plan.nom(i)}, à {metres(d)}." for n, (i, d) in enumerate(groupe)]
-        consigne = "Dites un numéro, ou « suite »." if len(self.liste) > PAR_GROUPE else "Dites un numéro."
-        return [dire(avant + " ".join(lignes)), dire(consigne), ECOUTER]
+    def _lit_lieu(self, avant=""):
+        lieu, d = self.liste[self.rang]
+        return [dire(f"{avant}{self.plan.nom(lieu)}, à {metres(d)}."), ecouter(attente=ATTENTE_OUI)]
 
-    def _entend_menu(self, phrase):
-        if not phrase:
-            return self._silence(self._lit_groupe)
-        self.silences = 0
-        if _a(phrase, "suite", "suivant", "suivants", "suivante", "autre", "autres", "encore"):
-            self.groupe += 1
-            if self.groupe * PAR_GROUPE >= len(self.liste):
-                self.groupe = 0
-                return self._lit_groupe("C'était la fin de la liste. Je reprends au début. ")
-            return self._lit_groupe()
+    def _entend_menu(self, phrase, instant):
+        """« oui » : c'est ce lieu. Tout le reste, silence compris : lieu suivant."""
+        if self._oui_non(phrase):
+            self.lieu = self.liste[self.rang][0]
+            return self._pars(instant, premiere=True)
         if _a(phrase, "repete", "repeter", "redis"):
-            return self._lit_groupe()
-        # Un nom de lieu bien reconnu l'emporte (« école deux »), puis le numéro.
-        lieux = {i: self.plan.lieux[i] for i, _ in self.liste}
-        candidats, confiance = candidats_destination(phrase, lieux)
-        numero = self._numero(phrase)
-        if numero is not None and confiance < 1.0:
-            debut = self.groupe * PAR_GROUPE + numero
-            if debut < len(self.liste) and numero < PAR_GROUPE:
-                return self._confirme(self.liste[debut][0])
-        if candidats and confiance >= 0.7:
-            distances = dict(self.liste)
-            return self._confirme(min(candidats, key=distances.get))
-        return self._lit_groupe("Je n'ai pas compris. ")
-
-    @staticmethod
-    def _numero(phrase):
-        if len(phrase.split()) > 4:
-            return None
-        for n, mots in enumerate(MOTS_NOMBRES):
-            if _a(phrase, *mots):
-                return n
-        return None
-
-    def _silence(self, relit):
-        self.silences += 1
-        if self.silences >= SILENCES_MAX:
-            self.silences = 0
-            return [dire("Je n'entends rien. " + RAPPEL_BOUTON)]
-        return relit()
-
-    def _confirme(self, lieu):
-        self.lieu, self.etat = lieu, "confirmation"
-        return self._demande_confirmation()
-
-    def _demande_confirmation(self, avant=""):
-        d = geo.distance(self.mesure.position, self.plan.point(self.lieu))
-        return [dire(f"{avant}{self.plan.nom(self.lieu)}, à {metres(d)}. Oui ou non ?"), ECOUTER]
+            return self._lit_lieu()
+        self.rang += 1
+        if self.rang < len(self.liste):
+            return self._lit_lieu()
+        self.rang, self.tours = 0, self.tours + 1
+        if self.tours >= TOURS_MAX:      # ne pas parler sans fin si personne n'écoute
+            self.etat = "menu_pause"
+            return [dire("C'était la fin de la liste. Pour la réentendre, tenez une touche de volume "
+                         "et dites : liste.")]
+        return self._lit_lieu("C'était la fin de la liste. Je reprends au début. ")
 
     @staticmethod
     def _oui_non(phrase):
         if _a(phrase, "non", "pas"):
             return False
-        if _a(phrase, "oui", "ouais", "ok", "d accord", "exact", "c est ca"):
+        if _a(phrase, *OUI, "ok", "d accord", "exact", "c est ca"):
             return True
         return None
-
-    def _entend_confirmation(self, phrase, instant):
-        if not phrase:
-            return self._silence(self._demande_confirmation)
-        self.silences = 0
-        reponse = self._oui_non(phrase)
-        if reponse is None:
-            return self._demande_confirmation("Je n'ai pas compris. ")
-        if not reponse:
-            self.etat = "menu"
-            return self._lit_groupe("D'accord. ")
-        return self._pars(instant, premiere=True)
 
     # ------------------------------------------------------------- trajet
     def _pars(self, instant, premiere=False):
@@ -277,7 +227,7 @@ class Parcours:
         self.guide = self.suiveur = None
         self.etat, self.silences = "fin", 0
         return [dire(f"Vous êtes arrivé près de : {self.plan.nom(self.lieu)}.", remplace=True),
-                dire("Voulez-vous aller ailleurs ? Oui ou non ?"), ECOUTER]
+                dire("Voulez-vous aller ailleurs ? Oui ou non ?"), ecouter()]
 
     def tic(self, instant):
         # Pas de long silence pendant le chargement : la personne ne voit pas l'écran.
@@ -305,9 +255,9 @@ class Parcours:
             self.etat, self.attente_dite, self.patience = "carte", instant, True
             return [dire("Je réessaie."), {"charger_carte": list(self.mesure.position)}]
         if self.etat == "menu":
-            return self._entend_menu(phrase)
-        if self.etat == "confirmation":
-            return self._entend_confirmation(phrase, instant)
+            return self._entend_menu(phrase, instant)
+        if self.etat == "menu_pause":
+            return self._menu()
         if self.etat == "fin":
             return self._entend_fin(phrase)
         return self._entend_trajet(phrase, instant)
@@ -320,7 +270,7 @@ class Parcours:
         if reponse or _a(phrase, "ailleurs", "aller", "liste"):
             return self._menu()
         self.silences += 1
-        return [dire("Voulez-vous aller ailleurs ? Oui ou non ?"), ECOUTER]
+        return [dire("Voulez-vous aller ailleurs ? Oui ou non ?"), ecouter()]
 
     def _entend_trajet(self, phrase, instant):
         if self.question is not None:
@@ -331,10 +281,10 @@ class Parcours:
             return [dire("D'accord, on continue. " + self.derniere, remplace=True)]
         if _a(phrase, "ailleurs", "changer", "change"):
             self.question = "ailleurs"
-            return [dire("Voulez-vous changer de destination ? Oui ou non ?", remplace=True), ECOUTER]
+            return [dire("Voulez-vous changer de destination ? Oui ou non ?", remplace=True), ecouter()]
         if _a(phrase, "arrete", "arreter", "stop", "annule", "annuler"):
             self.question = "arret"
-            return [dire("Voulez-vous arrêter le trajet ? Oui ou non ?", remplace=True), ECOUTER]
+            return [dire("Voulez-vous arrêter le trajet ? Oui ou non ?", remplace=True), ecouter()]
         if _a(phrase, "repete", "repeter", "redis", "pardon"):
             return [dire(self.derniere or "Je n'ai encore rien dit.", remplace=True)]
         if _a(phrase, "combien", "temps", "distance", "loin", "reste"):

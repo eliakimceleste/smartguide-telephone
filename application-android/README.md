@@ -5,6 +5,7 @@ Le parcours, le dialogue et le guidage sont le Python du dossier `fonctionnel`
 téléphone : voix, reconnaissance vocale, GPS, boussole et touches de volume.
 
 - **Installer** : télécharger `SmartGuide.apk` dans la page « Releases » du dépôt.
+- **Choisir** : les lieux sont lus un par un ; dire « oui » après le bip.
 - **Parler** : après un bip, ou à tout moment en tenant une touche de volume.
 - **Boussole** : tenir le téléphone devant soi, dans la direction où l'on regarde.
 - **Limites** : Internet nécessaire pour comprendre la voix et charger une

@@ -128,7 +128,11 @@ class MainActivity : Activity() {
                     runOnUiThread { vuePhrase.text = texte }
                     voix.dit(texte, a.optBoolean("remplace"))
                 }
-                a.has("ecouter") -> voix.quandToutEstDit { ecouteAuto() }
+                a.has("ecouter") -> {
+                    val mots = a.getJSONArray("mots").let { m -> List(m.length()) { m.getString(it) } }
+                    val attente = a.getDouble("attente")
+                    voix.quandToutEstDit { ecouteAuto(attente, mots) }
+                }
                 a.has("charger_carte") -> a.getJSONArray("charger_carte").let { chargeCarte(it.getDouble(0), it.getDouble(1)) }
             }
         }
@@ -157,10 +161,10 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------ écoute
-    private fun ecouteAuto() {
+    private fun ecouteAuto(attente: Double, mots: List<String>) {
         enEcoute = true
         bip.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
-        cerveau.postDelayed({ if (enEcoute) runOnUiThread { if (!toucheTenue) oreille.ecoute() } }, 300)
+        cerveau.postDelayed({ if (enEcoute) runOnUiThread { if (!toucheTenue) oreille.ecoute(attente, mots) } }, 300)
     }
 
     private fun entendu(texte: String, erreur: String?) {
